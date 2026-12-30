@@ -2,27 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Camera,
-  CheckCircle2,
   Clock,
+  Cloud,
   Frame as FrameIcon,
-  Palette,
-  Printer,
   RefreshCw,
 } from 'lucide-react';
 import type {
   Frame,
-  MobilePhotoEdit,
   MobileSessionResponse,
   MobileSlotTransform,
 } from '@selfbooth/shared';
 import { mobileSessionApi } from '../../lib/api';
-import { DEFAULT_MOBILE_PHOTO_EDIT } from '../../lib/photoFilter';
 import { getCustomerSocket } from '../../lib/socket';
-import { MobileColorStep } from './MobileColorStep';
-import { MobileFrameStep } from './MobileFrameStep';
-import { MobileConfirmStep } from './MobileConfirmStep';
+import { MobileDownloadDriveTab } from './MobileDownloadDriveTab';
+import { MobileUploadFramePrintTab } from './MobileUploadFramePrintTab';
 
-type EditorTab = 1 | 2 | 3;
+type MobileTab = 1 | 2;
 
 interface MobileSessionAppProps {
   sessionToken: string;
@@ -30,21 +25,21 @@ interface MobileSessionAppProps {
 
 function buildDefaultSlotTransforms(
   frame: Frame | undefined,
-  preferredPhotoIds: string[],
-  allPhotoIds: string[],
+  preferredIds: string[],
+  validIdSet: Set<string>,
   prev?: Record<string, MobileSlotTransform>
 ): Record<string, MobileSlotTransform> {
   if (!frame) return {};
-  const sourceIds = preferredPhotoIds.length > 0 ? preferredPhotoIds : allPhotoIds;
+  const fallbackIds = preferredIds.length > 0 ? preferredIds : Array.from(validIdSet);
   const next: Record<string, MobileSlotTransform> = {};
   frame.slots.forEach((slot, idx) => {
     const existing = prev?.[slot.id];
-    if (existing && allPhotoIds.includes(existing.photo_id)) {
+    if (existing && validIdSet.has(existing.photo_id)) {
       next[slot.id] = existing;
-    } else if (sourceIds.length > 0) {
+    } else if (fallbackIds.length > 0) {
       next[slot.id] = {
         slot_id: slot.id,
-        photo_id: sourceIds[idx % sourceIds.length],
+        photo_id: fallbackIds[idx % fallbackIds.length],
         zoom: 1,
         offset_x: 0,
         offset_y: 0,
@@ -61,14 +56,14 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<EditorTab>(1);
-  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
-  const [focusedPhotoId, setFocusedPhotoId] = useState<string | null>(null);
-  const [editsPerPhoto, setEditsPerPhoto] = useState<Record<string, MobilePhotoEdit>>({});
+  const [activeTab, setActiveTab] = useState<MobileTab>(1);
+  const [selectedDownloadIds, setSelectedDownloadIds] = useState<string[]>([]);
   const [selectedFrameId, setSelectedFrameId] = useState<string>('');
   const [slotTransforms, setSlotTransforms] = useState<Record<string, MobileSlotTransform>>({});
   const [printCopies, setPrintCopies] = useState<number>(2);
 
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastRenderMeta, setLastRenderMeta] = useState<{
@@ -90,69 +85,53 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     return () => clearInterval(iv);
   }, []);
 
-  const hydrateFromSession = useCallback((data: MobileSessionResponse) => {
-    setSession(data);
-    const allIds = data.photos.map((p) => p.id);
+  const hydrateFromSession = useCallback(
+    (data: MobileSessionResponse) => {
+      setSession(data);
+      const studioIds = data.photos.map((p) => p.id);
+      const uploadedIds = (data.customer_uploads ?? []).map((u) => u.id);
+      const validSet = new Set<string>([...uploadedIds, ...studioIds]);
+      const preferredForSlots = uploadedIds.length > 0 ? uploadedIds : studioIds;
 
-    if (hydratedOrderIdRef.current !== data.order.id) {
-      hydratedOrderIdRef.current = data.order.id;
+      if (hydratedOrderIdRef.current !== data.order.id) {
+        hydratedOrderIdRef.current = data.order.id;
+        setSelectedDownloadIds(studioIds);
 
-      if (data.saved_edit) {
-        const saved = data.saved_edit;
-        const validSelected = saved.selected_photo_ids.filter((id) => allIds.includes(id));
-        const initSelected =
-          validSelected.length > 0 ? validSelected : allIds.slice(0, Math.min(4, allIds.length));
-        setSelectedPhotoIds(initSelected);
-        setFocusedPhotoId(initSelected[0] ?? allIds[0] ?? null);
-        setEditsPerPhoto(saved.edits_per_photo ?? {});
-        const frame =
-          data.frames.find((f) => f.id === saved.frame_id) ?? data.frames[0];
-        setSelectedFrameId(frame?.id ?? '');
-        const trMap: Record<string, MobileSlotTransform> = {};
-        for (const tr of saved.slot_transforms ?? []) {
-          trMap[tr.slot_id] = tr;
+        if (data.saved_edit) {
+          const saved = data.saved_edit;
+          const frame = data.frames.find((f) => f.id === saved.frame_id) ?? data.frames[0];
+          setSelectedFrameId(frame?.id ?? '');
+          const trMap: Record<string, MobileSlotTransform> = {};
+          for (const tr of saved.slot_transforms ?? []) {
+            trMap[tr.slot_id] = tr;
+          }
+          setSlotTransforms(buildDefaultSlotTransforms(frame, preferredForSlots, validSet, trMap));
+          setPrintCopies(Math.max(1, saved.print_copies || data.order.included_prints || 2));
+          if (data.mobile_phase === 'waiting_print') {
+            setActiveTab(2);
+          }
+        } else {
+          const firstFrame = data.frames[0];
+          setSelectedFrameId(firstFrame?.id ?? '');
+          setSlotTransforms(buildDefaultSlotTransforms(firstFrame, preferredForSlots, validSet));
+          setPrintCopies(Math.max(1, data.order.included_prints || 2));
         }
-        setSlotTransforms(buildDefaultSlotTransforms(frame, initSelected, allIds, trMap));
-        setPrintCopies(Math.max(1, saved.print_copies || data.order.included_prints || 2));
-        if (data.mobile_phase === 'waiting_print' || data.mobile_phase === 'printed') {
-          setActiveTab(3);
-        }
-      } else {
-        const favIds = data.photos.filter((p) => p.is_favorite).map((p) => p.id);
-        const defaultCount = Math.max(4, Number(data.order.selectable_photos || 4));
-        const initSelected =
-          favIds.length > 0 ? favIds : allIds.slice(0, Math.min(defaultCount, allIds.length));
-        setSelectedPhotoIds(initSelected);
-        setFocusedPhotoId(initSelected[0] ?? allIds[0] ?? null);
-        const firstFrame = data.frames[0];
-        setSelectedFrameId(firstFrame?.id ?? '');
-        setSlotTransforms(buildDefaultSlotTransforms(firstFrame, initSelected, allIds));
-        setPrintCopies(Math.max(1, data.order.included_prints || 2));
-        if (data.mobile_phase === 'printed') {
-          setActiveTab(3);
-        }
+        return;
       }
-      return;
-    }
 
-    // Subsequent refreshes: ensure newly captured photos appear nicely & frame slots are populated if empty
-    setSelectedPhotoIds((prev) => {
-      if (prev.length === 0 && allIds.length > 0) {
-        return allIds.slice(0, Math.min(4, allIds.length));
-      }
-      return prev.filter((id) => allIds.includes(id));
-    });
-    setFocusedPhotoId((prev) => (prev && allIds.includes(prev) ? prev : allIds[0] ?? null));
-    setSlotTransforms((prev) => {
-      const frame = data.frames.find((f) => f.id === selectedFrameId) ?? data.frames[0];
-      if (!frame) return prev;
-      const hasAny = Object.keys(prev).length > 0;
-      return hasAny ? prev : buildDefaultSlotTransforms(frame, allIds.slice(0, 4), allIds);
-    });
-    if (data.mobile_phase === 'printed') {
-      setActiveTab(3);
-    }
-  }, [selectedFrameId]);
+      // Subsequent refreshes
+      setSelectedDownloadIds((prev) => {
+        const kept = prev.filter((id) => studioIds.includes(id));
+        return kept.length > 0 ? kept : studioIds;
+      });
+      setSlotTransforms((prev) => {
+        const frame = data.frames.find((f) => f.id === selectedFrameId) ?? data.frames[0];
+        if (!frame) return prev;
+        return buildDefaultSlotTransforms(frame, preferredForSlots, validSet, prev);
+      });
+    },
+    [selectedFrameId]
+  );
 
   const loadSession = useCallback(async () => {
     try {
@@ -169,6 +148,15 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
   useEffect(() => {
     loadSession();
   }, [loadSession]);
+
+  // Auto-refresh Drive sync progress every 4s while background upload is still running
+  useEffect(() => {
+    if (!session?.drive_sync?.is_syncing) return;
+    const iv = setInterval(() => {
+      void loadSession();
+    }, 4000);
+    return () => clearInterval(iv);
+  }, [session?.drive_sync?.is_syncing, loadSession]);
 
   // Realtime Socket.IO subscription scoped strictly to this order
   useEffect(() => {
@@ -187,14 +175,13 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     const onShootingFinished = () => {
       loadSession();
       setActiveTab(1);
-      showToast('✨ Phiên chụp đã xong! Hãy chọn ảnh, chỉnh màu & gửi in ngay trên điện thoại.');
+      showToast('✨ Phiên chụp đã xong! Hãy tải ảnh về máy hoặc tải ảnh đã chỉnh lên khung để in.');
     };
 
     const onOrderUpdated = (payload?: { order?: { status?: string }; status?: string }) => {
       const nextStatus = payload?.order?.status ?? payload?.status;
       loadSession();
       if (nextStatus === 'printed') {
-        setActiveTab(3);
         showToast('🎉 Đơn của bạn đã được in xong! Mời nhận ảnh tại quầy & tải ảnh gốc.');
       }
     };
@@ -206,7 +193,6 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     socket.on('connect', joinOrderRoom);
     socket.on('photo:captured', onPhotoCaptured);
     socket.on('photo:updated', loadSession);
-    socket.on('presets:updated', loadSession);
     socket.on('mobile:shooting-finished', onShootingFinished);
     socket.on('order:updated', onOrderUpdated);
     socket.on('order:terminated', onTerminated);
@@ -215,7 +201,6 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
       socket.off('connect', joinOrderRoom);
       socket.off('photo:captured', onPhotoCaptured);
       socket.off('photo:updated', loadSession);
-      socket.off('presets:updated', loadSession);
       socket.off('mobile:shooting-finished', onShootingFinished);
       socket.off('order:updated', onOrderUpdated);
       socket.off('order:terminated', onTerminated);
@@ -227,48 +212,36 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     return session.frames.find((f) => f.id === selectedFrameId) ?? session.frames[0] ?? null;
   }, [session, selectedFrameId]);
 
-  // Keep slotTransforms synced when user switches frame or first enters Step 2
   const handleSelectFrame = useCallback(
     (nextFrameId: string) => {
       setSelectedFrameId(nextFrameId);
       if (!session) return;
       const frame = session.frames.find((f) => f.id === nextFrameId);
-      const allIds = session.photos.map((p) => p.id);
-      setSlotTransforms(buildDefaultSlotTransforms(frame, selectedPhotoIds, allIds));
+      const studioIds = session.photos.map((p) => p.id);
+      const uploadedIds = (session.customer_uploads ?? []).map((u) => u.id);
+      const validSet = new Set<string>([...uploadedIds, ...studioIds]);
+      const preferred = uploadedIds.length > 0 ? uploadedIds : studioIds;
+      setSlotTransforms(buildDefaultSlotTransforms(frame, preferred, validSet));
     },
-    [selectedPhotoIds, session]
+    [session]
   );
 
-  function handleToggleSelectPhoto(photoId: string) {
-    setSelectedPhotoIds((prev) =>
+  function handleToggleDownloadPhoto(photoId: string) {
+    setSelectedDownloadIds((prev) =>
       prev.includes(photoId) ? prev.filter((id) => id !== photoId) : [...prev, photoId]
     );
   }
 
-  function handleUpdatePhotoEdit(photoId: string, patch: Partial<MobilePhotoEdit>) {
-    setEditsPerPhoto((prev) => ({
-      ...prev,
-      [photoId]: {
-        ...DEFAULT_MOBILE_PHOTO_EDIT,
-        ...(prev[photoId] ?? {}),
-        ...patch,
-      },
-    }));
-  }
-
-  function handleApplyToAllPhotos(sourceEdit: MobilePhotoEdit) {
-    if (!session) return;
-    const next: Record<string, MobilePhotoEdit> = {};
-    for (const p of session.photos) {
-      next[p.id] = { ...sourceEdit };
-    }
-    setEditsPerPhoto(next);
-  }
-
   function handleUpdateSlot(slotId: string, patch: Partial<MobileSlotTransform>) {
     setSlotTransforms((prev) => {
-      const cur = prev[slotId];
-      if (!cur) return prev;
+      const cur = prev[slotId] ?? {
+        slot_id: slotId,
+        photo_id: '',
+        zoom: 1,
+        offset_x: 0,
+        offset_y: 0,
+        rotation: 0,
+      };
       return {
         ...prev,
         [slotId]: { ...cur, ...patch },
@@ -276,38 +249,85 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     });
   }
 
+  async function handleUploadEditedFiles(files: File[]) {
+    if (!session || files.length === 0) return;
+    setUploadError(null);
+    setUploading(true);
+    try {
+      const res = await mobileSessionApi.uploadEditedPhotos(sessionToken, files);
+      hydrateFromSession(res.session);
+
+      // Auto-assign newly uploaded photos into the frame slots for effortless UX
+      const frame =
+        res.session.frames.find((f) => f.id === selectedFrameId) ?? res.session.frames[0];
+      if (frame && res.uploaded.length > 0) {
+        const uploadedIds = res.uploaded.map((u) => u.id);
+        setSlotTransforms((prev) => {
+          const next = { ...prev };
+          frame.slots.forEach((slot, idx) => {
+            const targetUploadId = uploadedIds[idx];
+            if (targetUploadId) {
+              next[slot.id] = {
+                slot_id: slot.id,
+                photo_id: targetUploadId,
+                zoom: 1,
+                offset_x: 0,
+                offset_y: 0,
+                rotation: 0,
+              };
+            }
+          });
+          return next;
+        });
+      }
+
+      showToast(`✨ Đã tải lên ${res.uploaded.length} ảnh đã chỉnh! Chạm từng ô khung để căn chỉnh.`);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Không thể tải ảnh đã chỉnh lên.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleDeleteUploadedPhoto(uploadId: string) {
+    if (!session) return;
+    try {
+      const res = await mobileSessionApi.deleteEditedPhoto(sessionToken, uploadId);
+      hydrateFromSession(res.session);
+      showToast('Đã xóa ảnh tải lên.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể xóa ảnh.');
+    }
+  }
+
   async function handleSubmitPrint() {
     if (!session || !selectedFrame) return;
     setSubmitError(null);
     setSubmitting(true);
     try {
-      const allIds = session.photos.map((p) => p.id);
+      const studioIds = session.photos.map((p) => p.id);
+      const uploadedIds = (session.customer_uploads ?? []).map((u) => u.id);
+      const validSet = new Set<string>([...uploadedIds, ...studioIds]);
+      const preferred = uploadedIds.length > 0 ? uploadedIds : studioIds;
+
       const ensuredSlots = buildDefaultSlotTransforms(
         selectedFrame,
-        selectedPhotoIds,
-        allIds,
+        preferred,
+        validSet,
         slotTransforms
       );
       const slotList = selectedFrame.slots
         .map((slot) => ensuredSlots[slot.id])
         .filter((x): x is MobileSlotTransform => Boolean(x?.photo_id));
 
-      // Send lightweight JSON edits for all photos referenced in slots or selected
-      const relevantIds = new Set<string>([
-        ...selectedPhotoIds,
-        ...slotList.map((s) => s.photo_id),
-      ]);
-      const compactEdits: Record<string, MobilePhotoEdit> = {};
-      for (const pid of relevantIds) {
-        compactEdits[pid] = {
-          ...DEFAULT_MOBILE_PHOTO_EDIT,
-          ...(editsPerPhoto[pid] ?? {}),
-        };
+      if (slotList.length === 0) {
+        setSubmitError('Vui lòng chọn hoặc tải lên ít nhất 1 ảnh vào khung trước khi gửi in.');
+        return;
       }
 
       const res = await mobileSessionApi.submitPrint(sessionToken, {
-        selected_photo_ids: selectedPhotoIds.length > 0 ? selectedPhotoIds : slotList.map((s) => s.photo_id),
-        edits_per_photo: compactEdits,
+        selected_photo_ids: slotList.map((s) => s.photo_id),
+        edits_per_photo: {},
         frame_id: selectedFrame.id,
         slot_transforms: slotList,
         print_copies: printCopies,
@@ -315,11 +335,10 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
 
       setLastRenderMeta(res.render_meta);
       hydrateFromSession(res.session);
-      setActiveTab(3);
       showToast(
         res.updated
-          ? `🔄 Đã cập nhật yêu cầu in (${printCopies} tờ · 300 DPI) về quầy!`
-          : `🖨️ Đã gửi yêu cầu in (${printCopies} tờ · 300 DPI) về quầy!`
+          ? `🔄 Đã cập nhật khung in (${printCopies} tờ · 300 DPI) về quầy!`
+          : `🖨️ Đã gửi in về quầy (${printCopies} tờ · 300 DPI)!`
       );
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Không thể gửi yêu cầu in về quầy.');
@@ -366,8 +385,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     edit_token_expires_at,
     mobile_session_expires_at,
     photos,
-    frames,
-    presets,
+    drive_sync,
   } = session;
   const isPrinted = mobile_phase === 'printed';
   const isShooting = mobile_phase === 'shooting';
@@ -381,7 +399,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     <div className="min-h-dvh flex justify-center bg-[#F6F1E7]">
       <div className="mobile-shell w-full max-w-[480px] border-x-0 sm:border-x-2 border-[#18181B] shadow-xl flex flex-col">
         {/* Sticky Mobile Session Header */}
-        <header className="sticky top-0 z-30 bg-[#FFFDF9] border-b-2 border-[#18181B] px-3.5 py-2.5 space-y-2">
+        <header className="sticky top-0 z-30 bg-[#FFFDF9] border-b-2 border-[#18181B] px-3.5 py-2.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-black text-xs tracking-tight truncate">
@@ -390,7 +408,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
               <div className="text-[10px] font-bold text-zinc-600 flex items-center gap-1.5 mt-0.5">
                 <span>{order.room_name ?? 'Phòng chụp'}</span>
                 <span>•</span>
-                <span>{photos.length} ảnh</span>
+                <span>{photos.length} ảnh gốc</span>
                 {!isShooting && !isPrinted && editMinsLeft !== null && (
                   <>
                     <span>•</span>
@@ -410,7 +428,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
                     ? 'bg-[#A5D8FF]'
                     : isShooting
                       ? 'bg-[#FFE066]'
-                      : 'bg-[#D8B4FE]'
+                      : 'bg-[#FBCFE8]'
               }`}
             >
               {isPrinted
@@ -419,69 +437,36 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
                   ? '🖨️ Chờ in'
                   : isShooting
                     ? '📸 Đang chụp'
-                    : '✨ Đang chỉnh ảnh'}
+                    : '✨ Nhận ảnh & In'}
             </span>
           </div>
 
-          {/* 3-Step Tab Bar for Stage B (Editing / Waiting Print / Printed) */}
+          {/* 2 Clear Tabs: 1. Tải ảnh & Drive | 2. Tải ảnh lên khung & In */}
           {!isShooting && !mobile_expired && (
-            <nav role="tablist" aria-label="Các bước chỉnh ảnh và gửi in" className="grid grid-cols-3 gap-1.5">
+            <nav role="tablist" aria-label="Quy trình nhận ảnh và gửi in" className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 1}
                 onClick={() => setActiveTab(1)}
-                className={`neo-btn py-1.5 px-1 text-[11px] flex items-center justify-center gap-1 ${
+                className={`neo-btn py-2 px-2 text-xs flex items-center justify-center gap-1.5 ${
                   activeTab === 1 ? 'bg-[#FFE066]' : 'bg-white'
                 }`}
               >
-                <Palette className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">1. Chỉnh màu</span>
+                <Cloud className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">1. Tải ảnh &amp; Drive</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 2}
-                onClick={() => {
-                  // Ensure slots are populated with selected photos when stepping into Frame Composer
-                  if (selectedFrame) {
-                    const allIds = photos.map((p) => p.id);
-                    setSlotTransforms((prev) =>
-                      buildDefaultSlotTransforms(selectedFrame, selectedPhotoIds, allIds, prev)
-                    );
-                  }
-                  setActiveTab(2);
-                }}
-                className={`neo-btn py-1.5 px-1 text-[11px] flex items-center justify-center gap-1 ${
-                  activeTab === 2 ? 'bg-[#A5D8FF]' : 'bg-white'
+                onClick={() => setActiveTab(2)}
+                className={`neo-btn py-2 px-2 text-xs flex items-center justify-center gap-1.5 ${
+                  activeTab === 2 ? 'bg-[#FF9AA2]' : 'bg-white'
                 }`}
               >
                 <FrameIcon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">2. Khung &amp; In</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 3}
-                onClick={() => {
-                  if (selectedFrame) {
-                    const allIds = photos.map((p) => p.id);
-                    setSlotTransforms((prev) =>
-                      buildDefaultSlotTransforms(selectedFrame, selectedPhotoIds, allIds, prev)
-                    );
-                  }
-                  setActiveTab(3);
-                }}
-                className={`neo-btn py-1.5 px-1 text-[11px] flex items-center justify-center gap-1 ${
-                  activeTab === 3 ? 'bg-[#A7F3D0]' : 'bg-white'
-                }`}
-              >
-                {isPrinted ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Printer className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span className="truncate">{isPrinted ? '3. Tải ảnh' : '3. Gửi in'}</span>
+                <span className="truncate">2. Tải ảnh lên khung &amp; In</span>
               </button>
             </nav>
           )}
@@ -495,7 +480,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
                 <Clock className="w-10 h-10 mx-auto text-amber-700" />
                 <h2 className="text-base font-black">Phiên chỉnh ảnh đã hết hiệu lực</h2>
                 <p className="text-xs font-semibold text-zinc-700">
-                  Link chỉnh ảnh tự động hết hạn sau khi rời phòng quá thời gian quy định. Vui lòng liên hệ nhân viên tại quầy để được hỗ trợ in ảnh.
+                  Link tự động hết hạn sau khi rời phòng quá thời gian quy định. Vui lòng liên hệ nhân viên tại quầy để được hỗ trợ in ảnh hoặc lấy lại link Google Drive.
                 </p>
               </div>
             </div>
@@ -505,11 +490,9 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-[#FFE066] border-2 border-[#18181B] flex items-center justify-center">
                   <Camera className="w-6 h-6 text-[#18181B]" />
                 </div>
-                <h2 className="text-base font-black text-[#18181B]">
-                  Phòng chụp chưa kết thúc
-                </h2>
+                <h2 className="text-base font-black text-[#18181B]">Phòng chụp chưa kết thúc</h2>
                 <p className="text-xs font-semibold text-zinc-700 leading-relaxed">
-                  Phòng chụp chưa kết thúc — vui lòng bấm <strong>Kết thúc chụp</strong> trên màn hình Kiosk để nhận toàn bộ ảnh chỉnh sửa.
+                  Phòng chụp chưa kết thúc — vui lòng bấm <strong>Kết thúc chụp</strong> trên màn hình Kiosk để nhận toàn bộ ảnh gốc &amp; link Google Drive.
                 </p>
                 <button
                   type="button"
@@ -520,7 +503,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
                 </button>
               </div>
             </div>
-          ) : photos.length === 0 ? (
+          ) : photos.length === 0 && (session.customer_uploads ?? []).length === 0 ? (
             <div className="p-6 text-center">
               <div className="neo-card bg-white p-6 space-y-2">
                 <Camera className="w-10 h-10 mx-auto text-zinc-300" />
@@ -533,61 +516,35 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
           ) : (
             <>
               {activeTab === 1 && (
-                <MobileColorStep
+                <MobileDownloadDriveTab
+                  order={order}
                   photos={photos}
-                  presets={presets}
-                  selectedPhotoIds={selectedPhotoIds}
-                  focusedPhotoId={focusedPhotoId}
-                  editsPerPhoto={editsPerPhoto}
-                  disabled={isPrinted}
-                  onFocusPhoto={setFocusedPhotoId}
-                  onToggleSelectPhoto={handleToggleSelectPhoto}
-                  onUpdatePhotoEdit={handleUpdatePhotoEdit}
-                  onApplyToAllPhotos={handleApplyToAllPhotos}
-                  onNextStep={() => {
-                    if (selectedFrame) {
-                      const allIds = photos.map((p) => p.id);
-                      setSlotTransforms((prev) =>
-                        buildDefaultSlotTransforms(selectedFrame, selectedPhotoIds, allIds, prev)
-                      );
-                    }
-                    setActiveTab(2);
-                  }}
+                  driveSync={drive_sync}
+                  selectedPhotoIds={selectedDownloadIds}
+                  onToggleSelectPhoto={handleToggleDownloadPhoto}
+                  onSelectAllPhotos={() => setSelectedDownloadIds(photos.map((p) => p.id))}
+                  onClearSelectedPhotos={() => setSelectedDownloadIds([])}
+                  onGoToFrameTab={() => setActiveTab(2)}
+                  onToast={showToast}
                 />
               )}
 
               {activeTab === 2 && (
-                <MobileFrameStep
-                  order={order}
-                  photos={photos}
-                  selectedPhotoIds={selectedPhotoIds}
-                  frames={frames}
-                  presets={presets}
-                  editsPerPhoto={editsPerPhoto}
-                  selectedFrameId={selectedFrame?.id ?? ''}
-                  slotTransforms={slotTransforms}
-                  printCopies={printCopies}
-                  disabled={isPrinted}
-                  onSelectFrame={handleSelectFrame}
-                  onUpdateSlot={handleUpdateSlot}
-                  onChangeCopies={setPrintCopies}
-                  onPrevStep={() => setActiveTab(1)}
-                  onNextStep={() => setActiveTab(3)}
-                />
-              )}
-
-              {activeTab === 3 && (
-                <MobileConfirmStep
+                <MobileUploadFramePrintTab
                   session={session}
                   selectedFrame={selectedFrame}
-                  presets={presets}
-                  editsPerPhoto={editsPerPhoto}
                   slotTransforms={slotTransforms}
                   printCopies={printCopies}
+                  uploading={uploading}
+                  uploadError={uploadError}
                   submitting={submitting}
                   submitError={submitError}
                   lastRenderMeta={lastRenderMeta}
-                  onEditAgain={() => setActiveTab(1)}
+                  onUploadEditedFiles={handleUploadEditedFiles}
+                  onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
+                  onSelectFrame={handleSelectFrame}
+                  onUpdateSlot={handleUpdateSlot}
+                  onChangeCopies={setPrintCopies}
                   onSubmitPrint={handleSubmitPrint}
                 />
               )}

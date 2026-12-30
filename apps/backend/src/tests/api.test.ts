@@ -7,10 +7,13 @@ import http from 'node:http';
 import sharp from 'sharp';
 import { PNG } from 'pngjs';
 
+sharp.cache(false);
+
 process.env.NODE_ENV = 'test';
-import { createDatabase, FRAMES_UPLOAD_DIR, LUTS_UPLOAD_DIR } from '../db/connection.js';
-import { ensureOperationalDefaults, seedDatabase } from '../db/seed.js';
+import { createDatabase, FRAMES_UPLOAD_DIR, LUTS_UPLOAD_DIR, STORAGE_ORDERS_DIR } from '../db/connection.js';
+import { ensureDefaultColorPresets, ensureOperationalDefaults, seedDatabase } from '../db/seed.js';
 import { createApp } from '../app.js';
+import { renderNonDestructivePrint } from '../services/render-engine.service.js';
 import { signSessionToken } from '../services/auth.service.js';
 import {
   createSampleFramePng,
@@ -52,7 +55,7 @@ function startTestServer() {
   seedDatabase(db, { force: true });
   const app = createApp(db);
   const server = http.createServer(app);
-  return new Promise<{ baseUrl: string; close: () => Promise<void> }>((resolve) => {
+  return new Promise<{ baseUrl: string; db: ReturnType<typeof createDatabase>; close: () => Promise<void> }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -60,9 +63,11 @@ function startTestServer() {
       registerOwnerCookieForServer(db, baseUrl);
       resolve({
         baseUrl,
+        db,
         close: () =>
           new Promise<void>((res) => {
             testOwnerCookies.delete(baseUrl);
+            server.closeAllConnections();
             server.close(() => {
               db.close();
               res();
@@ -1205,6 +1210,8 @@ test('Production Startup, Reset Orders, VietQR State Machine, Webhook Idempotenc
   } finally {
     if (prevSecret === undefined) delete process.env.PAYMENT_WEBHOOK_SECRET;
     else process.env.PAYMENT_WEBHOOK_SECRET = prevSecret;
+    testOwnerCookies.delete(baseUrl);
+    server.closeAllConnections();
     await new Promise<void>((res) =>
       server.close(() => {
         db.close();
@@ -1449,6 +1456,8 @@ test('Kanban Card Delete / Archive (2-Mode), Bulk Archive Printed, Trash Restore
     const trashAfterPerm = await fetch(`${baseUrl}/api/orders/trash`).then((r) => r.json());
     assert.equal(trashAfterPerm.counts.total, 1); // only archived A remains in trash
   } finally {
+    testOwnerCookies.delete(baseUrl);
+    server.closeAllConnections();
     await new Promise<void>((res) =>
       server.close(() => {
         db.close();
@@ -1716,6 +1725,8 @@ test('Mobile QR Session (/m/s/:token): Kiosk Release Keeps Phone Alive >=60m, 30
     const zipRes = await fetch(`${baseUrl}/api/photos/order/${ord1.id}/download-zip`);
     assert.equal(zipRes.status, 200);
   } finally {
+    testOwnerCookies.delete(baseUrl);
+    server.closeAllConnections();
     await new Promise<void>((res) =>
       server.close(() => {
         db.close();
@@ -1730,6 +1741,9 @@ test('Admin 3D LUT Manager: Real .cube Preview Cache, Sample Portrait Upload & S
   const customSamplePath = path.join(LUTS_UPLOAD_DIR, '_sample_custom.jpg');
   const hadCustomSample = fs.existsSync(customSamplePath);
   const prevCustomSample = hadCustomSample ? fs.readFileSync(customSamplePath) : null;
+  const warmFilmCubePath = path.join(LUTS_UPLOAD_DIR, 'warm-film.cube');
+  const hadWarmFilmCube = fs.existsSync(warmFilmCubePath);
+  const prevWarmFilmCube = hadWarmFilmCube ? fs.readFileSync(warmFilmCubePath) : null;
   const createdCubePaths: string[] = [];
   try {
     // 1. Fetch LUT list & default sample image via /api/admin/luts
@@ -1894,7 +1908,7 @@ test('Admin 3D LUT Manager: Real .cube Preview Cache, Sample Portrait Upload & S
       false
     );
 
-    // 7. Built-in presets: lut_original protected (400), others hidden (mode: 'hidden')
+    // 7. Built-in presets: only lut_original protected (400); other defaults can be permanently deleted
     const delOrig = await fetch(`${srv.baseUrl}/api/admin/luts/lut_original`, {
       method: 'DELETE',
     });
@@ -1905,9 +1919,50 @@ test('Admin 3D LUT Manager: Real .cube Preview Cache, Sample Portrait Upload & S
     });
     assert.equal(delBuiltin.status, 200);
     const delBuiltinJson = await delBuiltin.json();
-    assert.equal(delBuiltinJson.mode, 'hidden');
-    assert.equal(delBuiltinJson.preset.is_active, 0);
+    assert.equal(delBuiltinJson.ok, true);
+    assert.equal(delBuiltinJson.mode, 'hard');
+    assert.equal(delBuiltinJson.deleted_id, 'lut_warm_film');
+    assert.equal(fs.existsSync(warmFilmCubePath), false, 'Deleted default .cube file should be removed');
+
+    // Simulate server restart: ensureDefaultColorPresets must NOT re-insert deleted default LUTs
+    ensureDefaultColorPresets(srv.db);
+    const afterRestartList = await fetch(`${srv.baseUrl}/api/admin/luts?includeInactive=true`).then((r) =>
+      r.json()
+    );
+    assert.equal(afterRestartList.presets.length, 6);
+    assert.equal(
+      afterRestartList.presets.some((p: { id: string }) => p.id === 'lut_warm_film'),
+      false,
+      'Deleted default LUT must not reappear after server restart'
+    );
+    assert.equal(
+      afterRestartList.presets.some((p: { id: string }) => p.id === 'lut_original'),
+      true,
+      'Original fallback LUT must remain present'
+    );
+
+    // 8. 300 DPI render referencing a deleted LUT must safely fallback to original without throwing
+    const fallbackRender = await renderNonDestructivePrint(srv.db, {
+      jobId: 'job_deleted_lut_fallback',
+      frameId: 'frm_4x6_4',
+      editConfig: {
+        preset_id: 'lut_warm_film',
+        apply_to_all: true,
+        sliders: { brightness: 0, contrast: 0, temperature: 0, skin_smooth: 0, mirror: false },
+        slots: [
+          { slot_id: 'slot-1', photo_id: phoRes.photo.id, zoom: 1, offset_x: 0, offset_y: 0, rotation: 0 },
+        ],
+      },
+    });
+    assert.equal(fallbackRender.dpi, 300);
+    assert.equal(fs.existsSync(fallbackRender.diskPath), true);
+    try {
+      fs.unlinkSync(fallbackRender.diskPath);
+    } catch {
+      // ignore
+    }
   } finally {
+    await srv.close();
     for (const p of createdCubePaths) {
       try {
         if (fs.existsSync(p)) fs.unlinkSync(p);
@@ -1915,8 +1970,19 @@ test('Admin 3D LUT Manager: Real .cube Preview Cache, Sample Portrait Upload & S
         // ignore
       }
     }
+    if (hadWarmFilmCube && prevWarmFilmCube) {
+      try {
+        fs.writeFileSync(warmFilmCubePath, prevWarmFilmCube);
+      } catch {
+        // ignore
+      }
+    }
     if (hadCustomSample && prevCustomSample) {
-      fs.writeFileSync(customSamplePath, prevCustomSample);
+      try {
+        fs.writeFileSync(customSamplePath, prevCustomSample);
+      } catch {
+        // ignore Windows file lock during test teardown
+      }
     } else if (!hadCustomSample && fs.existsSync(customSamplePath)) {
       try {
         fs.unlinkSync(customSamplePath);
@@ -1924,6 +1990,290 @@ test('Admin 3D LUT Manager: Real .cube Preview Cache, Sample Portrait Upload & S
         // ignore
       }
     }
+  }
+});
+
+test('Ghost Session prevention: soft-delete, editing transition, archive, and force-unlock release room consistently', async () => {
+  const srv = await startTestServer();
+  try {
+    // Ensure seeded demo shooting sessions are cleared first so room_1 starts idle
+    const initUnlock = await fetch(`${srv.baseUrl}/api/rooms/room_1/force-unlock`, {
+      method: 'POST',
+    });
+    assert.equal(initUnlock.status, 200);
+
+    const createCashOrder = async (name: string) => {
+      const res = await fetch(`${srv.baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_name: name,
+          customer_phone: '0901234567',
+          room_id: null,
+          package_id: 'pkg_basic',
+          people_count: 2,
+          payment_method: 'CASH',
+        }),
+      });
+      assert.equal(res.status, 201);
+      return (await res.json()).order as { id: string; order_code: string; pin_code: string };
+    };
+
+    const getRoom1 = async () => {
+      const res = await fetch(`${srv.baseUrl}/api/rooms`);
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      return data.rooms.find((r: { id: string }) => r.id === 'room_1') as {
+        id: string;
+        live_status: string;
+        active_order: { id: string; order_code: string } | null;
+      };
+    };
+
+    // --- Case 1: Soft-deleting an active shooting order frees room_1 so a new order can enter PIN on room_1 ---
+    const ord1 = await createCashOrder('Khách Ghost 1');
+    const start1 = await fetch(`${srv.baseUrl}/api/kiosk/start-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: ord1.pin_code, room_id: 'room_1' }),
+    });
+    assert.equal(start1.status, 200);
+
+    const roomBusy = await getRoom1();
+    assert.equal(roomBusy.live_status, 'shooting');
+    assert.equal(roomBusy.active_order?.id, ord1.id);
+
+    const softDel = await fetch(`${srv.baseUrl}/api/orders/${ord1.id}/soft-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delete_temp_files: false }),
+    });
+    assert.equal(softDel.status, 200);
+
+    const roomAfterDel = await getRoom1();
+    assert.equal(roomAfterDel.live_status, 'idle');
+    assert.equal(roomAfterDel.active_order, null);
+
+    const shootingAfterDel = await fetch(`${srv.baseUrl}/api/orders?status=shooting`).then((r) => r.json());
+    assert.equal(shootingAfterDel.orders.length, 0);
+
+    // New order enters PIN on room_1 -> verify-pin and start-session must both succeed
+    const ord2 = await createCashOrder('Khách Mới 2');
+    const verify2 = await fetch(`${srv.baseUrl}/api/kiosk/verify-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: ord2.pin_code, room_id: 'room_1' }),
+    });
+    assert.equal(verify2.status, 200);
+
+    const start2 = await fetch(`${srv.baseUrl}/api/kiosk/start-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: ord2.pin_code, room_id: 'room_1' }),
+    });
+    assert.equal(start2.status, 200);
+
+    // --- Case 2: Transitioning shooting order to 'editing' (Chờ chỉnh ảnh) must immediately release room_1 ---
+    const toEditing = await fetch(`${srv.baseUrl}/api/orders/${ord2.id}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'editing' }),
+    });
+    assert.equal(toEditing.status, 200);
+
+    const roomAfterEditing = await getRoom1();
+    assert.equal(roomAfterEditing.live_status, 'idle');
+    assert.equal(roomAfterEditing.active_order, null);
+
+    const ord3 = await createCashOrder('Khách Mới 3');
+    const adminStart3 = await fetch(`${srv.baseUrl}/api/orders/${ord3.id}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'shooting', room_id: 'room_1' }),
+    });
+    assert.equal(adminStart3.status, 200);
+
+    // --- Case 3: Archiving an active shooting order must NOT leave a ghost session ---
+    const archive3 = await fetch(`${srv.baseUrl}/api/orders/${ord3.id}/archive`, {
+      method: 'POST',
+    });
+    assert.equal(archive3.status, 200);
+
+    const roomAfterArchive = await getRoom1();
+    assert.equal(roomAfterArchive.live_status, 'idle');
+    assert.equal(roomAfterArchive.active_order, null);
+
+    const ord4 = await createCashOrder('Khách Mới 4');
+    const start4 = await fetch(`${srv.baseUrl}/api/kiosk/start-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: ord4.pin_code, room_id: 'room_1' }),
+    });
+    assert.equal(start4.status, 200);
+
+    // --- Case 4: Force Unlock room_1 releases active shooting order & allows next order ---
+    const unlockRes = await fetch(`${srv.baseUrl}/api/rooms/room_1/force-unlock`, {
+      method: 'POST',
+    });
+    assert.equal(unlockRes.status, 200);
+    const unlockJson = await unlockRes.json();
+    assert.equal(unlockJson.ok, true);
+    assert.equal(unlockJson.room.live_status, 'idle');
+    assert.equal(unlockJson.room.active_order, null);
+    assert.equal(unlockJson.released_orders.length, 1);
+    assert.equal(unlockJson.released_orders[0].id, ord4.id);
+
+    const ord5 = await createCashOrder('Khách Mới 5');
+    const verify5 = await fetch(`${srv.baseUrl}/api/kiosk/verify-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: ord5.pin_code, room_id: 'room_1' }),
+    });
+    assert.equal(verify5.status, 200);
+  } finally {
     await srv.close();
+  }
+});
+
+test('Mobile QR upload-edited saves to Storage/Orders/{PIN}/CustomerUploaded, renders 300 DPI print & updates without duplicates', async () => {
+  const srv = await startTestServer();
+  let createdPin = '';
+  try {
+    const createRes = await fetch(`${srv.baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customer_name: 'Khách Chỉnh App Ngoài',
+        customer_phone: '0909111222',
+        package_id: 'pkg_basic',
+        people_count: 2,
+        payment_method: 'CASH',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { order } = await createRes.json();
+    createdPin = String(order.pin_code);
+
+    // Ensure room_1 is free from seeded demo order, start shooting, capture 1 studio photo, then finish
+    await fetch(`${srv.baseUrl}/api/rooms/room_1/force-unlock`, { method: 'POST' });
+    const startRes = await fetch(`${srv.baseUrl}/api/kiosk/start-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: order.pin_code, room_id: 'room_1' }),
+    });
+    assert.equal(startRes.status, 200);
+
+    const capRes = await fetch(`${srv.baseUrl}/api/photos/simulate-capture`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_id: order.id }),
+    });
+    assert.equal(capRes.status, 201);
+    const { photo: studioPhoto } = await capRes.json();
+
+    const finishRes = await fetch(`${srv.baseUrl}/api/kiosk/finish-shooting`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_id: order.id, room_id: 'room_1' }),
+    });
+    assert.equal(finishRes.status, 200);
+    const finishJson = await finishRes.json();
+    const editToken = String(finishJson.edit_token);
+
+    // 1. Upload an edited photo from phone via FormData
+    const editedJpg = await sharp({
+      create: { width: 1200, height: 1600, channels: 3, background: { r: 245, g: 190, b: 210 } },
+    })
+      .jpeg({ quality: 92 })
+      .toBuffer();
+
+    const form = new FormData();
+    form.append('files', new Blob([new Uint8Array(editedJpg)], { type: 'image/jpeg' }), 'edited_1.jpg');
+
+    const upRes = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}/upload-edited`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(upRes.status, 201);
+    const upJson = await upRes.json();
+    assert.equal(upJson.ok, true);
+    assert.equal(upJson.uploaded.length, 1);
+    const uploadedPhoto = upJson.uploaded[0];
+    assert.ok(uploadedPhoto.file_url.includes(`/storage/orders/${createdPin}/CustomerUploaded/`));
+    assert.ok(upJson.session.drive_sync);
+    assert.equal(upJson.session.drive_sync.total_photos, 1);
+
+    // Verify file actually exists on disk under Storage/Orders/{PIN}/CustomerUploaded
+    const expectedDir = path.join(STORAGE_ORDERS_DIR, createdPin, 'CustomerUploaded');
+    assert.ok(fs.existsSync(expectedDir));
+
+    // 2. Submit print mixing uploaded edited photo + studio original photo
+    const frame = upJson.session.frames[0];
+    assert.ok(frame && frame.slots.length > 0);
+
+    const slotTransforms = frame.slots.map((s: { id: string }, idx: number) => ({
+      slot_id: s.id,
+      photo_id: idx === 0 ? uploadedPhoto.id : studioPhoto.id,
+      zoom: 1.1,
+      offset_x: 0,
+      offset_y: 0,
+      rotation: 0,
+    }));
+
+    const submit1 = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}/submit-print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selected_photo_ids: [uploadedPhoto.id, studioPhoto.id],
+        edits_per_photo: {},
+        frame_id: frame.id,
+        slot_transforms: slotTransforms,
+        print_copies: 2,
+      }),
+    });
+    assert.equal(submit1.status, 201);
+    const submit1Json = await submit1.json();
+    assert.equal(submit1Json.ok, true);
+    assert.equal(submit1Json.updated, false);
+    assert.equal(submit1Json.render_meta.dpi, 300);
+    assert.equal(submit1Json.session.order.status, 'waiting_print');
+    const firstJobId = submit1Json.print_job.id;
+
+    // 3. Update print while still waiting_print -> must overwrite existing print_job, no duplicate!
+    const submit2 = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}/submit-print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selected_photo_ids: [uploadedPhoto.id],
+        edits_per_photo: {},
+        frame_id: frame.id,
+        slot_transforms: slotTransforms,
+        print_copies: 3,
+      }),
+    });
+    assert.equal(submit2.status, 200);
+    const submit2Json = await submit2.json();
+    assert.equal(submit2Json.ok, true);
+    assert.equal(submit2Json.updated, true);
+    assert.equal(submit2Json.print_job.id, firstJobId);
+    assert.equal(submit2Json.print_job.copies, 3);
+    assert.equal(submit2Json.session.print_jobs.length, 1);
+
+    // 4. Delete uploaded photo works before printed
+    const delRes = await fetch(
+      `${srv.baseUrl}/api/mobile/session/${editToken}/upload-edited/${uploadedPhoto.id}`,
+      { method: 'DELETE' }
+    );
+    assert.equal(delRes.status, 200);
+    const delJson = await delRes.json();
+    assert.equal(delJson.session.customer_uploads.length, 0);
+  } finally {
+    await srv.close();
+    if (createdPin) {
+      const cleanupDir = path.join(STORAGE_ORDERS_DIR, createdPin);
+      if (fs.existsSync(cleanupDir)) {
+        fs.rmSync(cleanupDir, { recursive: true, force: true });
+      }
+    }
   }
 });

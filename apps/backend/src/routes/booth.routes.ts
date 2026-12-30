@@ -5,6 +5,7 @@ import { requireOwnerOrKioskPin } from '../services/auth.service.js';
 import { appendCameraLog, probeCanonR50Bridge } from '../services/canon-bridge.service.js';
 import { getNetworkInfo } from '../services/network.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import { activeShootingOrderWhere } from '../services/room-session.service.js';
 import { getEnrichedRooms } from './rooms.routes.js';
 
 export function createBoothRouter(db: DatabaseSync): Router {
@@ -69,7 +70,7 @@ export function createBoothRouter(db: DatabaseSync): Router {
          FROM orders o
          LEFT JOIN rooms r ON r.id = COALESCE(o.bound_room_id, o.room_id)
          LEFT JOIN packages p ON p.id = o.package_id
-         WHERE COALESCE(o.bound_room_id, o.room_id) = ? AND o.status = 'shooting' AND o.kiosk_finished_at IS NULL AND o.deleted_at IS NULL
+         WHERE COALESCE(o.bound_room_id, o.room_id) = ? AND ${activeShootingOrderWhere('o')}
          ORDER BY o.started_at DESC LIMIT 1`
       )
       .get(req.params.roomId);

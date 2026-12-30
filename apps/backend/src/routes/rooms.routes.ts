@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { generatePairingCode } from '../services/pin.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import { forceUnlockRoom, getActiveShootingOrderForRoom } from '../services/room-session.service.js';
+import { getEditSessionTtlMs } from './mobile.routes.js';
 
 const updateRoomSchema = z.object({
   name: z.string().min(2).max(50).optional(),
@@ -24,19 +26,15 @@ export function getEnrichedRooms(db: DatabaseSync) {
   >;
 
   return rooms.map((room) => {
-    const activeOrder = db
-      .prepare(
-        `SELECT id, order_code, pin_code, customer_name, ends_at, shots_taken, max_shots, duration_minutes
-         FROM orders
-         WHERE COALESCE(bound_room_id, room_id) = ? AND status = 'shooting' AND kiosk_finished_at IS NULL AND deleted_at IS NULL
-         ORDER BY started_at DESC LIMIT 1`
-      )
-      .get(room.id) as Record<string, unknown> | undefined;
+    const activeOrder = getActiveShootingOrderForRoom(db, room.id);
+    const effectiveLiveStatus =
+      room.live_status === 'maintenance' ? 'maintenance' : activeOrder ? 'shooting' : 'idle';
+    const effectiveCurrentOrderId = activeOrder ? activeOrder.id : null;
 
     const waitingRows = db
       .prepare(
         `SELECT duration_minutes FROM orders
-         WHERE status = 'waiting' AND payment_status = 'PAID' AND deleted_at IS NULL AND (room_id = ? OR room_id IS NULL)`
+         WHERE status = 'waiting' AND payment_status = 'PAID' AND deleted_at IS NULL AND hidden_from_board = 0 AND (room_id = ? OR room_id IS NULL)`
       )
       .all(room.id) as Array<{ duration_minutes: number }>;
 
@@ -52,7 +50,9 @@ export function getEnrichedRooms(db: DatabaseSync) {
 
     return {
       ...room,
-      active_order: activeOrder ?? null,
+      live_status: effectiveLiveStatus,
+      current_order_id: effectiveCurrentOrderId,
+      active_order: activeOrder,
       waiting_count: waitingCount,
       estimated_wait_minutes: remainingCurrentMin + waitingMins,
     };
@@ -169,6 +169,50 @@ export function createRoomsRouter(db: DatabaseSync): Router {
     realtimeHub.emitQueue('rooms:updated', rooms);
     realtimeHub.emitRoom(req.params.id, 'device:revoked', { roomId: req.params.id });
     res.json({ room: rooms.find((r) => r.id === req.params.id) });
+  });
+
+  // Force unlock a room (clears any stuck shooting session & resets room to idle)
+  router.post('/:id/force-unlock', (req, res) => {
+    const result = forceUnlockRoom(db, req.params.id, getEditSessionTtlMs(db));
+    if (!result.ok) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+
+    const rooms = getEnrichedRooms(db);
+    realtimeHub.emitQueue('rooms:updated', rooms);
+    realtimeHub.emitStaff('staff:updated', {
+      reason: 'room_force_unlocked',
+      room_id: req.params.id,
+    });
+    realtimeHub.emitRoom(req.params.id, 'kiosk:session-terminated', {
+      room_id: req.params.id,
+      reason: 'force_unlock',
+      released_orders: result.releasedOrders,
+      message: 'Phòng chụp đã được mở khóa thủ công từ quầy quản trị.',
+    });
+
+    for (const rel of result.releasedOrders) {
+      const updatedOrder = db
+        .prepare(
+          `SELECT o.*, r.name AS room_name
+           FROM orders o
+           LEFT JOIN rooms r ON r.id = COALESCE(o.bound_room_id, o.room_id)
+           WHERE o.id = ?`
+        )
+        .get(rel.id);
+      if (updatedOrder) {
+        realtimeHub.emitAdmin('order:updated', updatedOrder);
+        realtimeHub.emitOrder(rel.id, 'order:updated', { order: updatedOrder });
+      }
+    }
+
+    res.json({
+      ok: true,
+      room: rooms.find((r) => r.id === req.params.id),
+      rooms,
+      released_orders: result.releasedOrders,
+    });
   });
 
   return router;

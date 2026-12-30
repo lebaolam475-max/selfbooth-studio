@@ -338,6 +338,19 @@ export default function App() {
     }
   }
 
+  async function handleCopyDriveLink(order: Order) {
+    if (!order.drive_folder_url) {
+      showToast('Đơn này chưa có link Google Drive.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(order.drive_folder_url);
+      showToast(`📋 Đã sao chép link Google Drive đơn ${order.order_code} (gửi Zalo khách ngay)!`);
+    } catch {
+      window.prompt('Sao chép link Google Drive:', order.drive_folder_url);
+    }
+  }
+
   async function handleOpenOriginals(orderId: string) {
     try {
       const res = await api.openOriginalsFolder(orderId);
@@ -618,6 +631,7 @@ export default function App() {
             onCancelPin={handleCancelPin}
             onShowReceipt={(order) => setReceiptOrder(order)}
             onShowEditQr={(order) => setEditQrOrder(order)}
+            onCopyDriveLink={handleCopyDriveLink}
             onPrintOrderPhoto={handlePrintOrderPhoto}
             onRequestDeleteOrder={(order) => setDeleteTargetOrder(order)}
             onRequestArchiveAllPrinted={(printed) => setArchivePrintedOrders(printed)}

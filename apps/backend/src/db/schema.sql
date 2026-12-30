@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS studios (
   auto_print_receipt INTEGER NOT NULL DEFAULT 0,
   telegram_bot_token TEXT,
   telegram_chat_id TEXT,
+  default_luts_initialized INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -227,6 +228,7 @@ CREATE TABLE IF NOT EXISTS orders (
   shots_taken INTEGER NOT NULL DEFAULT 0,
   drive_synced_count INTEGER NOT NULL DEFAULT 0,
   drive_folder_id TEXT,
+  drive_folder_url TEXT,
   selected_frame_id TEXT REFERENCES frames(id) ON DELETE SET NULL,
   selected_frame_label TEXT,
   kiosk_finished_at TEXT,
@@ -283,6 +285,19 @@ CREATE TABLE IF NOT EXISTS photos (
   captured_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS customer_uploads (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  original_filename TEXT NOT NULL,
+  file_url TEXT NOT NULL,
+  thumb_url TEXT NOT NULL,
+  disk_path TEXT NOT NULL,
+  width_px INTEGER NOT NULL DEFAULT 0,
+  height_px INTEGER NOT NULL DEFAULT 0,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS print_jobs (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -329,7 +344,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_payment_status ON orders(payment_status);
 CREATE INDEX IF NOT EXISTS idx_orders_pin ON orders(pin_code);
 CREATE INDEX IF NOT EXISTS idx_orders_room ON orders(room_id);
-CREATE INDEX IF NOT EXISTS idx_orders_shift ON orders(shift_id);
+-- idx_orders_shift is created in connection.ts after migrating legacy orders.shift_id
 CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status);
 CREATE INDEX IF NOT EXISTS idx_shifts_started_at ON shifts(started_at);
 CREATE INDEX IF NOT EXISTS idx_shifts_staff_id ON shifts(staff_id);

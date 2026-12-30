@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
+import multer from 'multer';
+import sharp, { type OutputInfo } from 'sharp';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type {
@@ -9,15 +11,54 @@ import type {
   NonDestructiveEditConfig,
   PrintRequestNotification,
 } from '@selfbooth/shared';
-import { RENDERS_UPLOAD_DIR } from '../db/connection.js';
+import { RENDERS_UPLOAD_DIR, STORAGE_ORDERS_DIR } from '../db/connection.js';
 import { DEFAULT_STUDIO_ID } from '../db/seed.js';
+import {
+  getOrderDriveSyncInfo,
+  queueOrderDriveSync,
+  queueRenderedPrintDriveSync,
+} from '../services/drive-sync.service.js';
 import { decorateOrderRow } from '../services/payment.service.js';
 import { generateId, generateSessionToken } from '../services/pin.service.js';
 import { triggerAutoPrintPhoto } from '../services/printer.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import { releaseRoomsForOrder } from '../services/room-session.service.js';
 import { clampSliders, renderNonDestructivePrint } from '../services/render-engine.service.js';
 import { nowVnIso } from '../services/time.service.js';
 import { getEnrichedRooms } from './rooms.routes.js';
+
+const MAX_CUSTOMER_UPLOAD_BYTES = 20 * 1024 * 1024; // 20MB per image
+const ALLOWED_UPLOAD_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif']);
+const ALLOWED_UPLOAD_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/heic-sequence',
+  'image/heif-sequence',
+]);
+
+const customerUploadMulter = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_CUSTOMER_UPLOAD_BYTES,
+    files: 20,
+  },
+});
+
+function sanitizeOrderFolderKey(order: Record<string, unknown>): string {
+  const raw = String(order.pin_code || order.order_code || order.id || 'order').trim();
+  const clean = raw.replace(/[^A-Za-z0-9_-]/g, '');
+  return clean || String(order.id);
+}
+
+function isSupportedCustomerImage(file: Express.Multer.File): boolean {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const mime = (file.mimetype || '').toLowerCase();
+  return ALLOWED_UPLOAD_EXTS.has(ext) || ALLOWED_UPLOAD_MIMES.has(mime);
+}
 
 /** Default 60 minutes edit link validity; configurable via env or studios.edit_session_minutes. */
 export const MOBILE_EDIT_SESSION_TTL_MS = 60 * 60 * 1000;
@@ -126,6 +167,17 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
     .prepare('SELECT * FROM photos WHERE order_id = ? ORDER BY captured_at DESC, id DESC')
     .all(orderId);
 
+  const customerUploads = db
+    .prepare(
+      `SELECT id, order_id, original_filename, file_url, thumb_url, width_px, height_px, size_bytes, created_at
+       FROM customer_uploads
+       WHERE order_id = ?
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all(orderId);
+
+  const driveSync = getOrderDriveSyncInfo(db, orderId);
+
   const frameRows = db
     .prepare(`SELECT * FROM frames WHERE status = 'active' ORDER BY created_at DESC`)
     .all() as Array<Record<string, unknown>>;
@@ -178,6 +230,8 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
     edit_token_expires_at: (order.edit_token_expires_at as string | null) ?? null,
     mobile_edit_ttl_minutes: getEditSessionTtlMinutes(db),
     photos,
+    customer_uploads: customerUploads,
+    drive_sync: driveSync,
     frames,
     presets,
     print_jobs: printJobs,
@@ -275,15 +329,6 @@ export function createMobileRouter(db: DatabaseSync): Router {
       (order.mobile_session_expires_at as string | null) ||
       new Date(Date.now() + getEditSessionTtlMs(db)).toISOString();
 
-    const occupiedRooms = db
-      .prepare('SELECT id FROM rooms WHERE current_order_id = ?')
-      .all(orderId) as Array<{ id: string }>;
-    const freedRoomIds = new Set<string>(occupiedRooms.map((r) => r.id));
-    const boundRoom = (order.bound_room_id || order.room_id) as string | null;
-    if (boundRoom && !order.kiosk_finished_at && order.status === 'shooting') {
-      freedRoomIds.add(boundRoom);
-    }
-
     const currentStatus = String(order.status ?? '');
     const nextStatus =
       currentStatus === 'shooting' || currentStatus === 'waiting' ? 'editing' : currentStatus;
@@ -310,15 +355,10 @@ export function createMobileRouter(db: DatabaseSync): Router {
       orderId
     );
 
-    for (const rid of freedRoomIds) {
-      db.prepare(
-        `UPDATE rooms
-         SET live_status = 'idle',
-             current_order_id = NULL,
-             updated_at = datetime('now', 'localtime')
-         WHERE id = ? AND (current_order_id = ? OR current_order_id IS NULL)`
-      ).run(rid, orderId);
-    }
+    const freedRoomIds = releaseRoomsForOrder(db, orderId, [
+      order.bound_room_id as string | null,
+      order.room_id as string | null,
+    ]);
 
     const sessionPayload = buildMobileSessionPayload(db, orderId);
     const rooms = getEnrichedRooms(db);
@@ -341,6 +381,9 @@ export function createMobileRouter(db: DatabaseSync): Router {
     });
     realtimeHub.emitOrder(orderId, 'order:updated', { order: sessionPayload?.order });
 
+    // Background: create order subfolder on Google Drive, enable Anyone-Viewer sharing & sync all originals
+    queueOrderDriveSync(db, orderId);
+
     res.json({
       ok: true,
       freed_room_ids: Array.from(freedRoomIds),
@@ -349,6 +392,200 @@ export function createMobileRouter(db: DatabaseSync): Router {
       mobile_session_expires_at: expiresAt,
       session: sessionPayload,
     });
+  });
+
+  /**
+   * POST /api/mobile/session/:token/upload-edited
+   * Accepts one or more customer-edited photos (JPG/PNG/HEIC/WebP, max 20MB/file),
+   * saves high-resolution print-ready originals in /Storage/Orders/{PIN}/CustomerUploaded/
+   * along with fast 1280px previews, and returns the updated mobile session payload.
+   */
+  router.post('/session/:token/upload-edited', (req, res) => {
+    customerUploadMulter.array('files', 20)(req, res, async (multerErr) => {
+      if (multerErr) {
+        if (multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({ error: 'Mỗi ảnh tải lên tối đa 20MB.' });
+          return;
+        }
+        res.status(400).json({
+          error: multerErr instanceof Error ? multerErr.message : 'Lỗi tải ảnh lên máy chủ.',
+        });
+        return;
+      }
+
+      const token = String(req.params.token ?? '').trim();
+      const order = loadOrderByToken(db, token);
+      if (!order) {
+        res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+        return;
+      }
+      if (order.payment_status !== 'PAID') {
+        res.status(402).json({ error: 'Đơn hàng chưa hoàn tất thanh toán.' });
+        return;
+      }
+      if (order.status === 'cancelled' || order.status === 'expired') {
+        res.status(410).json({ error: 'Đơn hàng đã bị hủy hoặc hết hạn.' });
+        return;
+      }
+      if (order.status === 'printed') {
+        res.status(409).json({
+          error: 'Đơn của bạn đã được in — không thể tải thêm ảnh mới.',
+          code: 'ALREADY_PRINTED',
+        });
+        return;
+      }
+      if (isMobileSessionExpired(order)) {
+        res.status(410).json({
+          error: 'Phiên chỉnh ảnh trên điện thoại đã hết hạn.',
+          code: 'SESSION_EXPIRED',
+        });
+        return;
+      }
+
+      const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if (files.length === 0) {
+        res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 ảnh để tải lên.' });
+        return;
+      }
+
+      const orderId = String(order.id);
+      const pinFolderKey = sanitizeOrderFolderKey(order);
+      const targetDir = path.join(STORAGE_ORDERS_DIR, pinFolderKey, 'CustomerUploaded');
+      fs.mkdirSync(targetDir, { recursive: true });
+
+      const uploadedRecords: Array<Record<string, unknown>> = [];
+      const insertStmt = db.prepare(
+        `INSERT INTO customer_uploads (
+          id, order_id, original_filename, file_url, thumb_url, disk_path, width_px, height_px, size_bytes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const file of files) {
+        if (!isSupportedCustomerImage(file)) {
+          res.status(400).json({
+            error: `Định dạng file "${file.originalname}" không được hỗ trợ. Chỉ chấp nhận JPG, PNG, WebP hoặc HEIC.`,
+          });
+          return;
+        }
+        if (file.size > MAX_CUSTOMER_UPLOAD_BYTES) {
+          res.status(413).json({ error: `Ảnh "${file.originalname}" vượt quá giới hạn 20MB.` });
+          return;
+        }
+
+        const uploadId = generateId('cup');
+        const isPng =
+          file.mimetype === 'image/png' ||
+          path.extname(file.originalname || '').toLowerCase() === '.png';
+        const outExt = isPng ? 'png' : 'jpg';
+        const fullName = `${uploadId}.${outExt}`;
+        const previewName = `${uploadId}_preview.jpg`;
+        const fullDiskPath = path.join(targetDir, fullName);
+        const previewDiskPath = path.join(targetDir, previewName);
+
+        try {
+          // Normalize EXIF orientation & preserve high resolution for 300 DPI printing (cap extreme > 4200px)
+          const normalized = sharp(file.buffer)
+            .rotate()
+            .resize({ width: 4200, height: 4200, fit: 'inside', withoutEnlargement: true });
+
+          let savedInfo: OutputInfo;
+          if (isPng) {
+            savedInfo = await normalized.png({ compressionLevel: 6 }).toFile(fullDiskPath);
+          } else {
+            savedInfo = await normalized
+              .jpeg({ quality: 94, chromaSubsampling: '4:4:4', mozjpeg: true })
+              .toFile(fullDiskPath);
+          }
+
+          await sharp(fullDiskPath)
+            .resize({ width: 1280, withoutEnlargement: true })
+            .jpeg({ quality: 82, mozjpeg: true })
+            .toFile(previewDiskPath);
+
+          const fileUrl = `/storage/orders/${encodeURIComponent(pinFolderKey)}/CustomerUploaded/${fullName}`;
+          const thumbUrl = `/storage/orders/${encodeURIComponent(pinFolderKey)}/CustomerUploaded/${previewName}`;
+          const stat = fs.statSync(fullDiskPath);
+
+          insertStmt.run(
+            uploadId,
+            orderId,
+            file.originalname || fullName,
+            fileUrl,
+            thumbUrl,
+            fullDiskPath,
+            savedInfo.width || 0,
+            savedInfo.height || 0,
+            stat.size
+          );
+
+          const inserted = db
+            .prepare(
+              `SELECT id, order_id, original_filename, file_url, thumb_url, width_px, height_px, size_bytes, created_at
+               FROM customer_uploads WHERE id = ?`
+            )
+            .get(uploadId) as Record<string, unknown>;
+          uploadedRecords.push(inserted);
+        } catch (err) {
+          res.status(400).json({
+            error: `Không thể xử lý ảnh "${file.originalname}" (${err instanceof Error ? err.message : 'định dạng ảnh lỗi'}). Nếu là ảnh HEIC, hãy thử chọn ảnh định dạng JPG/PNG.`,
+          });
+          return;
+        }
+      }
+
+      const sessionPayload = buildMobileSessionPayload(db, orderId);
+      realtimeHub.emitOrder(orderId, 'order:updated', { order: sessionPayload?.order });
+
+      res.status(201).json({
+        ok: true,
+        uploaded: uploadedRecords,
+        session: sessionPayload,
+      });
+    });
+  });
+
+  /**
+   * DELETE /api/mobile/session/:token/upload-edited/:uploadId
+   * Removes a customer-uploaded edited photo (before the order is printed).
+   */
+  router.delete('/session/:token/upload-edited/:uploadId', (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const uploadId = String(req.params.uploadId ?? '').trim();
+    const order = loadOrderByToken(db, token);
+    if (!order) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+    if (order.status === 'printed') {
+      res.status(409).json({ error: 'Đơn đã in xong, không thể xóa ảnh.' });
+      return;
+    }
+
+    const orderId = String(order.id);
+    const row = db
+      .prepare('SELECT id, disk_path FROM customer_uploads WHERE id = ? AND order_id = ?')
+      .get(uploadId, orderId) as { id: string; disk_path: string } | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Không tìm thấy ảnh đã tải lên.' });
+      return;
+    }
+
+    db.prepare('DELETE FROM customer_uploads WHERE id = ? AND order_id = ?').run(uploadId, orderId);
+
+    const storageRoot = path.resolve(STORAGE_ORDERS_DIR);
+    const resolvedFull = path.resolve(row.disk_path);
+    if (resolvedFull.startsWith(storageRoot + path.sep)) {
+      try {
+        if (fs.existsSync(resolvedFull)) fs.unlinkSync(resolvedFull);
+        const previewPath = resolvedFull.replace(/\.[^.]+$/, '_preview.jpg');
+        if (fs.existsSync(previewPath)) fs.unlinkSync(previewPath);
+      } catch {
+        // ignore fs cleanup error
+      }
+    }
+
+    const sessionPayload = buildMobileSessionPayload(db, orderId);
+    res.json({ ok: true, session: sessionPayload });
   });
 
   /**
@@ -411,11 +648,17 @@ export function createMobileRouter(db: DatabaseSync): Router {
       return;
     }
 
-    // Validate that all referenced photos belong to this order
+    // Validate that all referenced photos belong to this order (either Canon R50 shots OR CustomerUploaded edited photos)
     const orderPhotos = db
       .prepare('SELECT id FROM photos WHERE order_id = ?')
       .all(orderId) as Array<{ id: string }>;
-    const validPhotoSet = new Set(orderPhotos.map((p) => p.id));
+    const orderUploads = db
+      .prepare('SELECT id FROM customer_uploads WHERE order_id = ?')
+      .all(orderId) as Array<{ id: string }>;
+    const validPhotoSet = new Set([
+      ...orderPhotos.map((p) => p.id),
+      ...orderUploads.map((u) => u.id),
+    ]);
 
     const validSlots = data.slot_transforms.filter((s) => validPhotoSet.has(s.photo_id));
     if (validSlots.length === 0) {
@@ -468,6 +711,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
     };
 
     let renderedImageUrl: string;
+    let renderedDiskPath: string;
     let renderMeta: { width: number; height: number; dpi: number };
     try {
       const rendered = await renderNonDestructivePrint(db, {
@@ -477,6 +721,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
         outputFilename,
       });
       renderedImageUrl = rendered.renderedImageUrl;
+      renderedDiskPath = rendered.diskPath;
       renderMeta = { width: rendered.width, height: rendered.height, dpi: rendered.dpi };
     } catch (err) {
       res.status(500).json({
@@ -608,13 +853,10 @@ export function createMobileRouter(db: DatabaseSync): Router {
       );
 
       // Ensure Kiosk room is released if customer submitted directly from phone
-      db.prepare(
-        `UPDATE rooms
-         SET live_status = 'idle',
-             current_order_id = NULL,
-             updated_at = datetime('now', 'localtime')
-         WHERE current_order_id = ?`
-      ).run(orderId);
+      releaseRoomsForOrder(db, orderId, [
+        order.bound_room_id as string | null,
+        order.room_id as string | null,
+      ]);
 
       db.exec('COMMIT');
     } catch (err) {
@@ -671,6 +913,14 @@ export function createMobileRouter(db: DatabaseSync): Router {
 
     // Auto-print 300 DPI photo if enabled in Settings
     triggerAutoPrintPhoto(db, jobId);
+
+    // Background: also upload the rendered 300 DPI framed print PNG into the order's Google Drive folder
+    queueRenderedPrintDriveSync(
+      db,
+      orderId,
+      renderedDiskPath,
+      `KhungIn_${String(order.order_code || orderId).replace(/[^A-Za-z0-9_-]/g, '')}_300dpi.png`
+    );
 
     res.status(isUpdate ? 200 : 201).json({
       ok: true,

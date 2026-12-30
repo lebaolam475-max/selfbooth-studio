@@ -10,8 +10,10 @@ import { nowVnIso } from '../services/time.service.js';
 export const DEFAULT_STUDIO_ID = 'studio_main';
 
 export function ensureDefaultColorPresets(db: DatabaseSync): void {
-  const studioExists = db.prepare('SELECT id FROM studios WHERE id = ?').get(DEFAULT_STUDIO_ID);
-  if (!studioExists) return;
+  const studio = db
+    .prepare('SELECT id, default_luts_initialized FROM studios WHERE id = ?')
+    .get(DEFAULT_STUDIO_ID) as { id: string; default_luts_initialized?: number } | undefined;
+  if (!studio) return;
 
   fs.mkdirSync(LUTS_UPLOAD_DIR, { recursive: true });
   const insertPreset = db.prepare(
@@ -27,7 +29,7 @@ export function ensureDefaultColorPresets(db: DatabaseSync): void {
      WHERE id = ?`
   );
 
-  for (const def of BUILT_IN_LUT_PRESETS) {
+  const ensureOne = (def: (typeof BUILT_IN_LUT_PRESETS)[number]) => {
     const diskPath = path.join(LUTS_UPLOAD_DIR, def.filename);
     if (!fs.existsSync(diskPath)) {
       fs.writeFileSync(diskPath, buildCubeFileText(def, 17), 'utf-8');
@@ -44,7 +46,28 @@ export function ensureDefaultColorPresets(db: DatabaseSync): void {
       def.filename
     );
     markBuiltin.run(def.filename, def.id);
+  };
+
+  // Only seed all default LUTs once on a fresh database so deleted defaults never reappear after restart.
+  // Always keep 'lut_original' (Ảnh gốc) present as the safe no-color fallback for 300 DPI rendering.
+  if (Number(studio.default_luts_initialized ?? 0) === 1) {
+    const originalDef = BUILT_IN_LUT_PRESETS.find((p) => p.id === 'lut_original');
+    if (originalDef) {
+      const hasOriginal = db
+        .prepare('SELECT id FROM color_presets WHERE id = ?')
+        .get(originalDef.id);
+      if (!hasOriginal) {
+        ensureOne(originalDef);
+      }
+    }
+    return;
   }
+
+  for (const def of BUILT_IN_LUT_PRESETS) {
+    ensureOne(def);
+  }
+
+  db.prepare('UPDATE studios SET default_luts_initialized = 1 WHERE id = ?').run(DEFAULT_STUDIO_ID);
 }
 
 /**

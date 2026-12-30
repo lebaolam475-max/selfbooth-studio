@@ -259,6 +259,7 @@ export async function renderNonDestructivePrint(
 
   const globalLut = getLutForPresetId(options.editConfig.preset_id);
   const photoStmt = db.prepare('SELECT file_url FROM photos WHERE id = ?');
+  const customerUploadStmt = db.prepare('SELECT disk_path FROM customer_uploads WHERE id = ?');
 
   const compositeLayers: OverlayOptions[] = [];
 
@@ -266,10 +267,18 @@ export async function renderNonDestructivePrint(
     const slotEdit = options.editConfig.slots.find((s) => s.slot_id === slot.id);
     if (!slotEdit?.photo_id) continue;
 
+    let origPath: string | null = null;
     const photoRow = photoStmt.get(slotEdit.photo_id) as { file_url: string } | undefined;
-    if (!photoRow) continue;
-
-    const origPath = resolveOriginalPhotoPath(photoRow.file_url);
+    if (photoRow) {
+      origPath = resolveOriginalPhotoPath(photoRow.file_url);
+    } else {
+      const uploadRow = customerUploadStmt.get(slotEdit.photo_id) as
+        | { disk_path: string }
+        | undefined;
+      if (uploadRow?.disk_path && fs.existsSync(uploadRow.disk_path)) {
+        origPath = uploadRow.disk_path;
+      }
+    }
     if (!origPath) continue;
 
     const sx = Math.round(slot.x * scaleX);

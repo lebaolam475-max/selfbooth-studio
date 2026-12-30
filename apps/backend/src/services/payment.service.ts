@@ -75,12 +75,20 @@ export function decorateOrderRow<T extends Record<string, unknown> | undefined>(
   if (!row) return row;
   const finalAmount = Number(row.final_amount ?? row.total_amount ?? 0);
   const statusStr = String(row.status ?? 'waiting');
+  const rawFolderId = typeof row.drive_folder_id === 'string' ? row.drive_folder_id.trim() : '';
+  const rawFolderUrl = typeof row.drive_folder_url === 'string' ? row.drive_folder_url.trim() : '';
+  const derivedFolderUrl =
+    rawFolderUrl ||
+    (rawFolderId && !rawFolderId.includes('\\') && !rawFolderId.includes('/')
+      ? `https://drive.google.com/drive/folders/${rawFolderId}?usp=sharing`
+      : null);
   return {
     ...row,
     final_amount: finalAmount,
     total_amount: finalAmount,
     order_status: statusStr.toUpperCase(),
     hidden_from_board: Boolean(row.hidden_from_board),
+    drive_folder_url: derivedFolderUrl,
   };
 }
 

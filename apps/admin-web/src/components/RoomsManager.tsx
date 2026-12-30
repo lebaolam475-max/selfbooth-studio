@@ -10,6 +10,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Unlock,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -100,6 +101,32 @@ export function RoomsManager({
         : `${room.name} đã sẵn sàng`
     );
     onRefresh();
+  }
+
+  async function handleForceUnlock(room: Room) {
+    const activeCode = room.active_order?.order_code;
+    const confirmed = window.confirm(
+      activeCode
+        ? `Giải phóng ${room.name} và kết thúc phiên chụp ${activeCode} (chuyển đơn sang Chờ chỉnh ảnh)?`
+        : `Giải phóng thủ công (Force Unlock) ${room.name} để dọn mọi phiên kẹt và đưa phòng về trạng thái Trống?`
+    );
+    if (!confirmed) return;
+
+    setBusyId(room.id);
+    try {
+      const res = await api.forceUnlockRoom(room.id);
+      const releasedCodes = res.released_orders.map((o) => o.order_code).join(', ');
+      onNotify(
+        releasedCodes
+          ? `Đã giải phóng ${room.name} (đã đóng phiên: ${releasedCodes})`
+          : `Đã giải phóng ${room.name} về trạng thái Trống`
+      );
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : `Lỗi giải phóng ${room.name}`);
+    } finally {
+      setBusyId(null);
+    }
   }
 
   const room1 = rooms[0] ?? null;
@@ -341,14 +368,14 @@ export function RoomsManager({
                       </select>
                     </div>
 
-                    <div className="neo-card-sm bg-[#FFFDF9] p-3 flex flex-col justify-between">
+                    <div className="neo-card-sm bg-[#FFFDF9] p-3 flex flex-col justify-between gap-2">
                       <div className="text-[11px] font-black uppercase text-zinc-500">
                         Trạng thái phòng
                       </div>
-                      <div className="flex items-center justify-between gap-2 mt-2">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-black uppercase whitespace-nowrap">
                           {room.live_status === 'shooting'
-                            ? 'Đang chụp'
+                            ? `Đang chụp${room.active_order?.order_code ? ` (${room.active_order.order_code})` : ''}`
                             : room.live_status === 'maintenance'
                               ? 'Đang bảo trì'
                               : 'Trống - Sẵn sàng'}
@@ -362,6 +389,16 @@ export function RoomsManager({
                           {room.live_status === 'maintenance' ? 'Mở lại' : 'Bảo trì'}
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        disabled={busyId === room.id}
+                        onClick={() => handleForceUnlock(room)}
+                        title="Mở khóa thủ công nếu phòng bị kẹt phiên chụp"
+                        className="neo-btn w-full bg-[#FFE066] hover:bg-[#FFD43B] px-2.5 py-1.5 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Giải phóng phòng (Force Unlock)</span>
+                      </button>
                     </div>
                   </div>
 

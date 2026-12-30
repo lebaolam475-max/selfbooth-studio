@@ -468,6 +468,8 @@ export interface Order {
   printed_at: string | null;
   shots_taken: number;
   drive_synced_count: number;
+  drive_folder_id?: string | null;
+  drive_folder_url?: string | null;
   selected_frame_id: string | null;
   selected_frame_label: string | null;
   kiosk_finished_at?: string | null;
@@ -676,6 +678,30 @@ export interface MobileSubmitPrintPayload {
 
 export type MobileSessionPhase = 'shooting' | 'editing' | 'waiting_print' | 'printed';
 
+export interface CustomerUploadedPhoto {
+  id: string;
+  order_id: string;
+  original_filename: string;
+  file_url: string;
+  thumb_url: string;
+  width_px: number;
+  height_px: number;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface MobileDriveSyncInfo {
+  connected: boolean;
+  mode: DriveSyncMode;
+  folder_url: string | null;
+  total_photos: number;
+  synced_photos: number;
+  uploading_photos: number;
+  pending_photos: number;
+  failed_photos: number;
+  is_syncing: boolean;
+}
+
 export interface MobileSessionResponse {
   order: Order & { extra_print_fee?: number; selectable_photos?: number };
   studio: {
@@ -691,6 +717,8 @@ export interface MobileSessionResponse {
   edit_token_expires_at: string | null;
   mobile_edit_ttl_minutes: number;
   photos: Photo[];
+  customer_uploads: CustomerUploadedPhoto[];
+  drive_sync: MobileDriveSyncInfo;
   frames: Frame[];
   presets: ColorPreset[];
   print_jobs: PrintJob[];

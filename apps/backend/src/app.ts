@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import type { DatabaseSync } from 'node:sqlite';
-import { UPLOADS_DIR } from './db/connection.js';
+import { STORAGE_ORDERS_DIR, UPLOADS_DIR } from './db/connection.js';
 import { createStudioRouter } from './routes/studio.routes.js';
 import { createRoomsRouter } from './routes/rooms.routes.js';
 import { createPackagesRouter } from './routes/packages.routes.js';
@@ -70,6 +70,7 @@ export function createApp(db: DatabaseSync) {
 
   app.use(express.json({ limit: '25mb' }));
   app.use('/uploads', express.static(UPLOADS_DIR));
+  app.use('/storage/orders', express.static(STORAGE_ORDERS_DIR));
 
   app.get('/api/health', (_req, res) => {
     res.json({

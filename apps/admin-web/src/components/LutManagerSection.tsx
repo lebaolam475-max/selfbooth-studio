@@ -298,7 +298,11 @@ export function LutManagerSection({
               const isRenaming = renamingId === preset.id;
               const isPreviewing = previewPreset?.id === preset.id;
               const isBuiltin = Boolean(preset.is_builtin);
-              const canDelete = !isBuiltin;
+              const isProtected =
+                Boolean(preset.is_protected) ||
+                preset.id === 'lut_original' ||
+                preset.slug === 'original';
+              const canDelete = !isProtected;
               const headerTint = active ? preset.badge_color || '#FFF8E7' : '#E4E4E7';
 
               return (
@@ -586,7 +590,11 @@ export function LutManagerSection({
                   </button>
 
                   <div className="flex items-center gap-2 ml-auto">
-                    {!previewPreset.is_builtin && (
+                    {!(
+                      previewPreset.is_protected ||
+                      previewPreset.id === 'lut_original' ||
+                      previewPreset.slug === 'original'
+                    ) && (
                       <button
                         type="button"
                         disabled={busyId === previewPreset.id}

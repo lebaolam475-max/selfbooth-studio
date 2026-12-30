@@ -6,6 +6,8 @@ import {
   ArrowUp,
   Ban,
   CheckCircle2,
+  Cloud,
+  Copy,
   FolderOpen,
   Play,
   Plus,
@@ -44,6 +46,7 @@ interface KanbanBoardProps {
   onCancelPin: (orderId: string) => void;
   onShowReceipt: (order: Order) => void;
   onShowEditQr: (order: Order) => void;
+  onCopyDriveLink: (order: Order) => void;
   onPrintOrderPhoto: (order: Order) => void;
   onRequestDeleteOrder: (order: Order) => void;
   onRequestArchiveAllPrinted: (printedOrders: Order[]) => void;
@@ -113,6 +116,7 @@ export function KanbanBoard({
   onCancelPin,
   onShowReceipt,
   onShowEditQr,
+  onCopyDriveLink,
   onPrintOrderPhoto,
   onRequestDeleteOrder,
   onRequestArchiveAllPrinted,
@@ -412,6 +416,7 @@ export function KanbanBoard({
               onCancelPin={onCancelPin}
               onShowReceipt={onShowReceipt}
               onShowEditQr={onShowEditQr}
+              onCopyDriveLink={onCopyDriveLink}
               onPrintOrderPhoto={onPrintOrderPhoto}
               onRequestDeleteOrder={onRequestDeleteOrder}
             />
@@ -435,6 +440,7 @@ interface OrderCardProps {
   onCancelPin: (orderId: string) => void;
   onShowReceipt: (order: Order) => void;
   onShowEditQr: (order: Order) => void;
+  onCopyDriveLink: (order: Order) => void;
   onPrintOrderPhoto: (order: Order) => void;
   onRequestDeleteOrder: (order: Order) => void;
 }
@@ -452,6 +458,7 @@ function OrderCard({
   onCancelPin,
   onShowReceipt,
   onShowEditQr,
+  onCopyDriveLink,
   onPrintOrderPhoto,
   onRequestDeleteOrder,
 }: OrderCardProps) {
@@ -636,6 +643,32 @@ function OrderCard({
                 className="h-full bg-[#18181B] transition-all duration-500"
                 style={{ width: `${elapsedPct}%` }}
               />
+            </div>
+          )}
+
+          {/* Google Drive Share Link Quick Copy (for sending to customer via Zalo) */}
+          {order.drive_folder_url && (
+            <div className="rounded-lg bg-[#E6FBF0] border border-[#18181B] px-2.5 py-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-bold text-emerald-950">
+                <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <a
+                  href={order.drive_folder_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={order.drive_folder_url}
+                  className="truncate underline hover:text-emerald-700"
+                >
+                  Drive ({order.drive_synced_count}/{Math.max(order.shots_taken, order.drive_synced_count)} ảnh gốc)
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={() => onCopyDriveLink(order)}
+                className="px-2 py-0.5 rounded-md bg-white hover:bg-[#FFE066] border border-[#18181B] text-[11px] font-black text-[#18181B] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                <span>Copy link Drive</span>
+              </button>
             </div>
           )}
 

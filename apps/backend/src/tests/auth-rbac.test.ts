@@ -40,6 +40,7 @@ async function startFreshServer() {
     baseUrl,
     close: () =>
       new Promise<void>((resolve) => {
+        server.closeAllConnections();
         server.close(() => {
           db.close();
           resolve();

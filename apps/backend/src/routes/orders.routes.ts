@@ -33,8 +33,15 @@ import {
   triggerAutoPrintReceipt,
 } from '../services/printer.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import {
+  activeShootingOrderWhere,
+  findFirstAvailableRoom,
+  getActiveShootingOrderForRoom,
+  releaseRoomsForOrder,
+} from '../services/room-session.service.js';
 import { recalculateShiftTotals } from '../services/shift.service.js';
 import { requireOwner, type AuthenticatedRequest } from '../services/auth.service.js';
+import { queueOrderDriveSync } from '../services/drive-sync.service.js';
 import { getEditSessionTtlMs } from './mobile.routes.js';
 import { getEnrichedRooms } from './rooms.routes.js';
 
@@ -169,12 +176,17 @@ export function createOrdersRouter(db: DatabaseSync): Router {
     const params: Array<string> = [];
 
     if (status && status !== 'all') {
-      conditions.push('o.status = ? AND o.hidden_from_board = 0 AND o.deleted_at IS NULL');
-      params.push(status);
+      if (status === 'shooting') {
+        conditions.push(activeShootingOrderWhere('o'));
+      } else {
+        conditions.push('o.status = ? AND o.hidden_from_board = 0 AND o.deleted_at IS NULL');
+        params.push(status);
+      }
     } else if (!includeAll) {
       // Kanban board shows ONLY paid active/completed orders not archived/deleted — NEVER PENDING_PAYMENT / EXPIRED!
+      // For shooting orders, enforce the exact same Single Source of Truth predicate (`kiosk_finished_at IS NULL`).
       conditions.push(
-        `o.payment_status = 'PAID' AND o.status IN ('waiting', 'shooting', 'editing', 'waiting_print', 'printed') AND o.hidden_from_board = 0 AND o.deleted_at IS NULL`
+        `o.payment_status = 'PAID' AND ((${activeShootingOrderWhere('o')}) OR (o.status IN ('waiting', 'editing', 'waiting_print', 'printed') AND o.hidden_from_board = 0 AND o.deleted_at IS NULL))`
       );
     }
 
@@ -642,9 +654,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
 
     if (nextStatus === 'shooting') {
       if (!targetRoomId) {
-        const idleRoom = db
-          .prepare(`SELECT id FROM rooms WHERE live_status = 'idle' ORDER BY code ASC LIMIT 1`)
-          .get() as { id: string } | undefined;
+        const idleRoom = findFirstAvailableRoom(db);
         if (!idleRoom) {
           res.status(409).json({
             error: 'Cả Phòng 1 và Phòng 2 đều đang bận. Vui lòng chờ hoặc chọn phòng trống.',
@@ -654,16 +664,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         targetRoomId = idleRoom.id;
       }
 
-      const conflict = db
-        .prepare(
-          `SELECT id, order_code FROM orders
-           WHERE COALESCE(bound_room_id, room_id) = ?
-             AND status = 'shooting'
-             AND kiosk_finished_at IS NULL
-             AND deleted_at IS NULL
-             AND id != ?`
-        )
-        .get(targetRoomId, req.params.id) as { order_code: string } | undefined;
+      const conflict = getActiveShootingOrderForRoom(db, targetRoomId, req.params.id);
       if (conflict) {
         res.status(409).json({
           error: `Phòng này đang có đơn ${conflict.order_code} đang chụp. Hãy hoàn tất hoặc chuyển phòng trước.`,
@@ -709,9 +710,13 @@ export function createOrdersRouter(db: DatabaseSync): Router {
          WHERE id = ?`
       ).run(finishedAt, finishedAt, editToken, expiresAt, expiresAt, req.params.id);
 
-      db.prepare(
-        `UPDATE rooms SET live_status = 'idle', current_order_id = NULL, updated_at = datetime('now', 'localtime') WHERE current_order_id = ?`
-      ).run(req.params.id);
+      releaseRoomsForOrder(db, req.params.id, [
+        existing.bound_room_id as string | null,
+        existing.room_id as string | null,
+      ]);
+
+      // Background: create order subfolder on Google Drive, enable Anyone-Viewer sharing & sync all originals
+      queueOrderDriveSync(db, req.params.id);
     } else if (nextStatus === 'waiting_print') {
       const frameLabel =
         parsed.data.selected_frame_label ??
@@ -749,9 +754,10 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         req.params.id
       );
 
-      db.prepare(
-        `UPDATE rooms SET live_status = 'idle', current_order_id = NULL, updated_at = datetime('now', 'localtime') WHERE current_order_id = ?`
-      ).run(req.params.id);
+      releaseRoomsForOrder(db, req.params.id, [
+        existing.bound_room_id as string | null,
+        existing.room_id as string | null,
+      ]);
 
       const existingJob = db
         .prepare(`SELECT id FROM print_jobs WHERE order_id = ? AND status != 'failed'`)
@@ -776,28 +782,36 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         );
       }
     } else if (nextStatus === 'printed') {
+      const finishedAt = (existing.kiosk_finished_at as string | null) || nowVnIso();
       db.prepare(
         `UPDATE orders
          SET status = 'printed', printed_at = datetime('now', 'localtime'), card_tint = '#E6FBF0',
+             kiosk_finished_at = COALESCE(kiosk_finished_at, ?),
              updated_at = datetime('now', 'localtime')
          WHERE id = ?`
-      ).run(req.params.id);
+      ).run(finishedAt, req.params.id);
 
-      db.prepare(
-        `UPDATE rooms SET live_status = 'idle', current_order_id = NULL WHERE current_order_id = ?`
-      ).run(req.params.id);
+      releaseRoomsForOrder(db, req.params.id, [
+        existing.bound_room_id as string | null,
+        existing.room_id as string | null,
+      ]);
 
       db.prepare(
         `UPDATE print_jobs SET status = 'printed', printed_at = datetime('now', 'localtime') WHERE order_id = ?`
       ).run(req.params.id);
     } else {
       db.prepare(
-        `UPDATE orders SET status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
-      ).run(nextStatus, req.params.id);
+        `UPDATE orders
+         SET status = ?,
+             kiosk_finished_at = CASE WHEN ? = 'cancelled' THEN COALESCE(kiosk_finished_at, ?) ELSE kiosk_finished_at END,
+             updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(nextStatus, nextStatus, nowVnIso(), req.params.id);
 
-      db.prepare(
-        `UPDATE rooms SET live_status = 'idle', current_order_id = NULL WHERE current_order_id = ?`
-      ).run(req.params.id);
+      releaseRoomsForOrder(db, req.params.id, [
+        existing.bound_room_id as string | null,
+        existing.room_id as string | null,
+      ]);
     }
 
     const order = getOrderWithRoom(db, req.params.id);
@@ -833,9 +847,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
     }
 
     if (order.status === 'shooting') {
-      const busy = db
-        .prepare(`SELECT order_code FROM orders WHERE room_id = ? AND status = 'shooting' AND id != ?`)
-        .get(targetRoom.id, req.params.id) as { order_code: string } | undefined;
+      const busy = getActiveShootingOrderForRoom(db, targetRoom.id, req.params.id);
       if (busy) {
         res.status(409).json({
           error: `${targetRoom.name} đang bận chụp đơn ${busy.order_code}. Không thể chuyển khẩn cấp.`,
@@ -843,13 +855,13 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         return;
       }
 
-      db.prepare(`UPDATE rooms SET live_status = 'idle', current_order_id = NULL WHERE current_order_id = ?`).run(
-        req.params.id
-      );
-      db.prepare(`UPDATE rooms SET live_status = 'shooting', current_order_id = ? WHERE id = ?`).run(
-        req.params.id,
-        targetRoom.id
-      );
+      releaseRoomsForOrder(db, req.params.id, [
+        order.bound_room_id as string | null,
+        order.room_id as string | null,
+      ]);
+      db.prepare(
+        `UPDATE rooms SET live_status = 'shooting', current_order_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(req.params.id, targetRoom.id);
     }
 
     db.prepare(
@@ -899,11 +911,20 @@ export function createOrdersRouter(db: DatabaseSync): Router {
 
     db.exec('BEGIN IMMEDIATE');
     try {
+      const roomBusy = getActiveShootingOrderForRoom(db, parsed.data.room_id);
+      if (roomBusy) {
+        db.exec('ROLLBACK');
+        res.status(409).json({
+          error: `Phòng này đang có phiên ${roomBusy.order_code} chưa kết thúc. Vui lòng thử phòng còn lại hoặc gọi nhân viên.`,
+        });
+        return;
+      }
+
       const order = db
         .prepare(
           `SELECT id, duration_minutes, payment_status
            FROM orders
-           WHERE pin_code = ? AND pin_code IS NOT NULL AND pin_status = 'UNUSED' AND status = 'waiting'
+           WHERE pin_code = ? AND pin_code IS NOT NULL AND pin_status = 'UNUSED' AND status = 'waiting' AND deleted_at IS NULL
            LIMIT 1`
         )
         .get(parsed.data.pin_code) as
@@ -1021,9 +1042,16 @@ export function createOrdersRouter(db: DatabaseSync): Router {
   // Section 9.4: Admin Cancel Unused PIN (Refund before entering room)
   router.post('/:id/cancel-pin', (req, res) => {
     const order = db
-      .prepare('SELECT id, pin_status, status, voucher_id FROM orders WHERE id = ?')
+      .prepare('SELECT id, pin_status, status, voucher_id, room_id, bound_room_id FROM orders WHERE id = ?')
       .get(req.params.id) as
-      | { id: string; pin_status: string; status: string; voucher_id: string | null }
+      | {
+          id: string;
+          pin_status: string;
+          status: string;
+          voucher_id: string | null;
+          room_id: string | null;
+          bound_room_id: string | null;
+        }
       | undefined;
     if (!order) {
       res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
@@ -1042,6 +1070,8 @@ export function createOrdersRouter(db: DatabaseSync): Router {
            updated_at = datetime('now', 'localtime')
        WHERE id = ? AND pin_status = 'UNUSED'`
     ).run(req.params.id);
+
+    releaseRoomsForOrder(db, req.params.id, [order.bound_room_id, order.room_id]);
 
     if (order.voucher_id) {
       db.prepare(`UPDATE vouchers SET used_count = MAX(0, used_count - 1) WHERE id = ?`).run(
@@ -1087,10 +1117,21 @@ export function createOrdersRouter(db: DatabaseSync): Router {
 
   /**
    * Mode 1: Archive / Hide from Kanban board while KEEPING revenue, order history, and all photos/Drive.
+   * If the archived order was still in 'shooting', automatically closes its shooting session and frees the room
+   * so it can never become a Ghost Session blocking the room!
    */
   router.post('/:id/archive', (req, res) => {
-    const existing = db.prepare('SELECT id, deleted_at FROM orders WHERE id = ?').get(req.params.id) as
-      | { id: string; deleted_at: string | null }
+    const existing = db
+      .prepare('SELECT id, order_code, status, room_id, bound_room_id, deleted_at FROM orders WHERE id = ?')
+      .get(req.params.id) as
+      | {
+          id: string;
+          order_code: string;
+          status: string;
+          room_id: string | null;
+          bound_room_id: string | null;
+          deleted_at: string | null;
+        }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
@@ -1102,18 +1143,40 @@ export function createOrdersRouter(db: DatabaseSync): Router {
     }
 
     const archivedAt = nowVnIso();
+    const wasShooting = existing.status === 'shooting';
     db.prepare(
       `UPDATE orders
        SET hidden_from_board = 1,
            archived_at = ?,
+           status = CASE WHEN status = 'shooting' THEN 'editing' ELSE status END,
+           kiosk_finished_at = CASE WHEN status = 'shooting' THEN COALESCE(kiosk_finished_at, ?) ELSE kiosk_finished_at END,
+           photos_locked_at = CASE WHEN status = 'shooting' THEN COALESCE(photos_locked_at, ?) ELSE photos_locked_at END,
            updated_at = datetime('now', 'localtime')
        WHERE id = ?`
-    ).run(archivedAt, req.params.id);
+    ).run(archivedAt, archivedAt, archivedAt, req.params.id);
+
+    const freedRoomIds = releaseRoomsForOrder(db, req.params.id, [
+      existing.bound_room_id,
+      existing.room_id,
+    ]);
 
     const updated = getOrderWithRoom(db, req.params.id);
     const stats = getTodayRevenueStats(db);
+    const rooms = getEnrichedRooms(db);
     realtimeHub.emitAdmin('order:updated', updated);
-    res.json({ ok: true, order: updated, stats });
+    realtimeHub.emitQueue('rooms:updated', rooms);
+    if (wasShooting) {
+      for (const rid of freedRoomIds) {
+        realtimeHub.emitRoom(rid, 'kiosk:session-terminated', {
+          room_id: rid,
+          order_id: req.params.id,
+          order_code: existing.order_code,
+          reason: 'order_archived',
+          message: `Đơn ${existing.order_code} đã được dọn khỏi bảng điều phối.`,
+        });
+      }
+    }
+    res.json({ ok: true, order: updated, stats, rooms });
   });
 
   /**
@@ -1155,28 +1218,6 @@ export function createOrdersRouter(db: DatabaseSync): Router {
       const deletedAt = nowVnIso();
       const invalidatedToken = `void_${generateSessionToken()}`;
 
-      const occupiedRooms = db
-        .prepare('SELECT id FROM rooms WHERE current_order_id = ?')
-        .all(req.params.id) as Array<{ id: string }>;
-      for (const r of occupiedRooms) {
-        freedRoomIds.add(r.id);
-      }
-
-      if (prevStatus === 'shooting') {
-        const activeRoomId = (existing.bound_room_id || existing.room_id) as string | null;
-        if (activeRoomId) freedRoomIds.add(activeRoomId);
-      }
-
-      for (const rid of freedRoomIds) {
-        db.prepare(
-          `UPDATE rooms
-           SET live_status = 'idle',
-               current_order_id = NULL,
-               updated_at = datetime('now', 'localtime')
-           WHERE id = ?`
-        ).run(rid);
-      }
-
       db.prepare(
         `UPDATE orders
          SET deleted_at = ?,
@@ -1184,6 +1225,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
              status = 'deleted',
              payment_status = ?,
              pin_status = ?,
+             kiosk_finished_at = CASE WHEN ? = 'shooting' THEN COALESCE(kiosk_finished_at, ?) ELSE kiosk_finished_at END,
              session_token = ?,
              edit_token = NULL,
              recovery_token = NULL,
@@ -1197,12 +1239,22 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         deletedAt,
         nextPaymentStatus,
         nextPinStatus,
+        prevStatus,
+        deletedAt,
         invalidatedToken,
         prevStatus,
         prevPaymentStatus,
         prevPinStatus,
         req.params.id
       );
+
+      const released = releaseRoomsForOrder(db, req.params.id, [
+        existing.bound_room_id as string | null,
+        existing.room_id as string | null,
+      ]);
+      for (const rid of released) {
+        freedRoomIds.add(rid);
+      }
 
       if (existing.voucher_id) {
         const usageRow = db
@@ -1345,11 +1397,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         if (restoredStatus === 'shooting') {
           const oldRoomId = (existing.bound_room_id || existing.room_id) as string | null;
           const roomBusy = oldRoomId
-            ? db
-                .prepare(
-                  `SELECT id FROM orders WHERE COALESCE(bound_room_id, room_id) = ? AND status = 'shooting' AND deleted_at IS NULL AND id != ?`
-                )
-                .get(oldRoomId, req.params.id)
+            ? getActiveShootingOrderForRoom(db, oldRoomId, req.params.id)
             : null;
           const roomRow = oldRoomId
             ? (db.prepare('SELECT id, live_status FROM rooms WHERE id = ?').get(oldRoomId) as
@@ -1357,7 +1405,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
                 | undefined)
             : undefined;
 
-          if (oldRoomId && roomRow && roomRow.live_status === 'idle' && !roomBusy) {
+          if (oldRoomId && roomRow && roomRow.live_status !== 'maintenance' && !roomBusy) {
             db.prepare(
               `UPDATE rooms
                SET live_status = 'shooting', current_order_id = ?, updated_at = datetime('now', 'localtime')
@@ -1508,9 +1556,10 @@ export function createOrdersRouter(db: DatabaseSync): Router {
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(
-        `UPDATE rooms SET live_status = 'idle', current_order_id = NULL, updated_at = datetime('now', 'localtime') WHERE current_order_id = ?`
-      ).run(req.params.id);
+      releaseRoomsForOrder(db, req.params.id, [
+        existing.bound_room_id as string | null,
+        existing.room_id as string | null,
+      ]);
 
       if (existing.voucher_id && !existing.deleted_at) {
         const usage = db

@@ -16,6 +16,9 @@ export const PHOTOS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'photos');
 export const RENDERS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'renders');
 export const LUTS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'luts');
 export const LUT_PREVIEW_CACHE_DIR = path.join(LUTS_UPLOAD_DIR, '_cache');
+export const STORAGE_ORDERS_DIR = process.env.SELFBOOTH_STORAGE_ORDERS_DIR
+  ? path.resolve(process.env.SELFBOOTH_STORAGE_ORDERS_DIR)
+  : path.resolve(__dirname, '../../../../Storage/Orders');
 
 export function ensureDataDirs(): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -24,6 +27,7 @@ export function ensureDataDirs(): void {
   fs.mkdirSync(RENDERS_UPLOAD_DIR, { recursive: true });
   fs.mkdirSync(LUTS_UPLOAD_DIR, { recursive: true });
   fs.mkdirSync(LUT_PREVIEW_CACHE_DIR, { recursive: true });
+  fs.mkdirSync(STORAGE_ORDERS_DIR, { recursive: true });
 }
 
 export function createDatabase(dbPath?: string): DatabaseSync {
@@ -100,6 +104,15 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   }
   if (!studioCols.includes('auto_print_receipt')) {
     db.exec(`ALTER TABLE studios ADD COLUMN auto_print_receipt INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!studioCols.includes('default_luts_initialized')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN default_luts_initialized INTEGER NOT NULL DEFAULT 0;`);
+    const hasOriginalLut = db
+      .prepare(`SELECT 1 FROM color_presets WHERE id = 'lut_original' LIMIT 1`)
+      .get();
+    if (hasOriginalLut) {
+      db.exec(`UPDATE studios SET default_luts_initialized = 1;`);
+    }
   }
 
   // Migrate any legacy staff accounts from users table into staff_members
@@ -379,6 +392,12 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   if (!latestOrderCols.includes('staff_id')) {
     db.exec(`ALTER TABLE orders ADD COLUMN staff_id TEXT REFERENCES staff_members(id) ON DELETE SET NULL;`);
   }
+  if (!latestOrderCols.includes('drive_folder_url')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN drive_folder_url TEXT;`);
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_customer_uploads_order ON customer_uploads(order_id);
+  `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_orders_shift ON orders(shift_id);
     CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status);

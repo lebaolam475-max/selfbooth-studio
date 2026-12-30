@@ -201,6 +201,13 @@ export const api = {
     }),
   revokeRoomDevice: (id: string) =>
     request<{ room: Room }>(`/rooms/${id}/revoke`, { method: 'POST' }),
+  forceUnlockRoom: (id: string) =>
+    request<{
+      ok: boolean;
+      room: Room;
+      rooms: Room[];
+      released_orders: Array<{ id: string; order_code: string }>;
+    }>(`/rooms/${id}/force-unlock`, { method: 'POST' }),
 
   // Packages
   getPackages: (includeHidden = true) =>

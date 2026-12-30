@@ -43,11 +43,12 @@ function decoratePresetRow(
   sampleHash: string
 ): Record<string, unknown> {
   const id = String(row.id ?? '');
+  const slug = String(row.slug ?? '');
   const cubeFileUrl = String(row.cube_file_url ?? '');
   const isBuiltin = Boolean(Number(row.is_builtin ?? 0)) || BUILT_IN_LUT_IDS.has(id);
-  const isProtected = id === 'lut_original';
+  const isProtected = id === 'lut_original' || slug === 'original';
   const cubeMeta =
-    id === 'lut_original'
+    isProtected
       ? { diskPath: null, hash: 'original', lutSize: 17 }
       : getCubeFileMeta(cubeFileUrl);
 
@@ -353,9 +354,8 @@ export function createPresetsRouter(db: DatabaseSync): Router {
   });
 
   // Safe Delete LUT (OWNER-only enforced at router mount):
-  // - System 'lut_original': protected (400)
-  // - Built-in presets: hidden (is_active = 0) so app defaults remain intact
-  // - Custom .cube presets:
+  // - System 'lut_original' / 'original': protected (400) as safe no-color fallback for 300 DPI render
+  // - All other LUTs (both built-in defaults and custom .cube uploads):
   //     * If referenced by active EDITING / WAITING_PRINT order or queued print_job -> soft-delete (keep .cube for 300 DPI render)
   //     * Otherwise -> hard-delete DB row + remove .cube file & preview cache
   router.delete('/:id', async (req, res) => {
@@ -371,27 +371,10 @@ export function createPresetsRouter(db: DatabaseSync): Router {
 
     const presetName = String(row.name ?? '');
     const presetSlug = String(row.slug ?? '');
-    const isBuiltin = Boolean(Number(row.is_builtin ?? 0)) || BUILT_IN_LUT_IDS.has(presetId);
 
-    if (presetId === 'lut_original') {
+    if (presetId === 'lut_original' || presetSlug === 'original') {
       res.status(400).json({
         error: 'Không thể xóa bộ màu "Ảnh gốc" mặc định của hệ thống.',
-      });
-      return;
-    }
-
-    if (isBuiltin) {
-      db.prepare('UPDATE color_presets SET is_active = 0 WHERE id = ?').run(presetId);
-      const sample = await ensureSamplePortrait();
-      const updated = db
-        .prepare('SELECT * FROM color_presets WHERE id = ?')
-        .get(presetId) as Record<string, unknown>;
-      emitPresetsChanged('preset_hidden', presetId);
-      res.json({
-        ok: true,
-        mode: 'hidden',
-        preset: decoratePresetRow(updated, sample.hash),
-        message: `Bộ màu mặc định "${presetName}" đã được chuyển sang trạng thái Ẩn (khách sẽ không thấy trên điện thoại).`,
       });
       return;
     }

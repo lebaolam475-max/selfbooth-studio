@@ -41,6 +41,7 @@ import {
   type PackageRow,
 } from '../services/pricing.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import { getActiveShootingOrderForRoom } from '../services/room-session.service.js';
 import {
   closeActiveShift,
   getOpenShiftRow,
@@ -103,23 +104,20 @@ function getStaffRoomsSummary(db: DatabaseSync) {
   }>;
 
   return rooms.map((room) => {
-    const active = db
-      .prepare(
-        `SELECT ends_at, duration_minutes, package_name_snapshot
-         FROM orders
-         WHERE COALESCE(bound_room_id, room_id) = ?
-           AND status = 'shooting'
-           AND kiosk_finished_at IS NULL
-           AND deleted_at IS NULL
-         ORDER BY started_at DESC LIMIT 1`
-      )
-      .get(room.id) as
-      | { ends_at: string | null; duration_minutes: number; package_name_snapshot: string }
-      | undefined;
+    const active = getActiveShootingOrderForRoom(db, room.id);
+    const effectiveLiveStatus =
+      room.live_status === 'maintenance' ? 'maintenance' : active ? 'shooting' : 'idle';
 
     return {
       ...room,
-      active_order: active ?? null,
+      live_status: effectiveLiveStatus,
+      active_order: active
+        ? {
+            ends_at: active.ends_at,
+            duration_minutes: active.duration_minutes,
+            package_name_snapshot: active.package_name_snapshot,
+          }
+        : null,
     };
   });
 }

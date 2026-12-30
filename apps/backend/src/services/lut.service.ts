@@ -462,11 +462,12 @@ export async function saveCustomSamplePortrait(imageBuffer: Buffer): Promise<{
   const customPath = path.join(LUTS_UPLOAD_DIR, CUSTOM_SAMPLE_FILENAME);
 
   // Validate & normalize uploaded portrait (EXIF rotate, max 1000x1250 JPEG)
-  await sharp(imageBuffer)
+  const normalized = await sharp(imageBuffer)
     .rotate()
     .resize({ width: 1000, height: 1250, fit: 'inside', withoutEnlargement: true })
     .jpeg({ quality: 90, mozjpeg: true })
-    .toFile(customPath);
+    .toBuffer();
+  fs.writeFileSync(customPath, normalized);
 
   fileHashCache.delete(customPath);
   clearLutPreviewCache();

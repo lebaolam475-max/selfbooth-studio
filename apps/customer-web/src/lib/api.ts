@@ -1,6 +1,7 @@
 import type {
   ColorPreset,
   CustomerOrderDetail,
+  CustomerUploadedPhoto,
   Frame,
   MobileSessionResponse,
   MobileSubmitPrintPayload,
@@ -99,6 +100,39 @@ export const customerApi = {
 export const mobileSessionApi = {
   getSession: (token: string) =>
     req<MobileSessionResponse>(`/mobile/session/${encodeURIComponent(token)}`),
+
+  uploadEditedPhotos: async (
+    token: string,
+    files: File[]
+  ): Promise<{
+    ok: boolean;
+    uploaded: CustomerUploadedPhoto[];
+    session: MobileSessionResponse;
+  }> => {
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('files', file);
+    }
+    const res = await fetch(`${API_BASE}/mobile/session/${encodeURIComponent(token)}/upload-edited`, {
+      method: 'POST',
+      body: formData,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Lỗi tải ảnh lên (${res.status})`);
+    }
+    return data as {
+      ok: boolean;
+      uploaded: CustomerUploadedPhoto[];
+      session: MobileSessionResponse;
+    };
+  },
+
+  deleteEditedPhoto: (token: string, uploadId: string) =>
+    req<{ ok: boolean; session: MobileSessionResponse }>(
+      `/mobile/session/${encodeURIComponent(token)}/upload-edited/${encodeURIComponent(uploadId)}`,
+      { method: 'DELETE' }
+    ),
 
   submitPrint: (token: string, payload: MobileSubmitPrintPayload) =>
     req<{

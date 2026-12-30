@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { DriveStatusResponse, DriveSyncMode } from '@selfbooth/shared';
+import type { DriveStatusResponse, DriveSyncMode, MobileDriveSyncInfo } from '@selfbooth/shared';
 import { DEFAULT_STUDIO_ID } from '../db/seed.js';
 import { PHOTOS_UPLOAD_DIR } from '../db/connection.js';
+import { decorateOrderRow } from './payment.service.js';
 import { realtimeHub } from './realtime.service.js';
 import { resolveOriginalPhotoPath } from './render-engine.service.js';
 
@@ -543,9 +544,236 @@ function updateOrderSyncedCount(db: DatabaseSync, orderId: string): Record<strin
   db.prepare(
     `UPDATE orders SET drive_synced_count = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
   ).run(Number(row?.cnt || 0), orderId);
-  return db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
+  const raw = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
     | Record<string, unknown>
     | undefined;
+  return decorateOrderRow(raw);
+}
+
+function buildGoogleDriveFolderUrl(folderId: string): string {
+  return `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}?usp=sharing`;
+}
+
+async function enablePublicViewerPermission(accessToken: string, folderId: string): Promise<void> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}/permissions`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        role: 'reader',
+        type: 'anyone',
+      }),
+    }
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    console.warn(
+      `[Drive] Could not set Anyone-Viewer permission on folder ${folderId}: ${errBody.error?.message || res.status}`
+    );
+  }
+}
+
+async function uploadBufferToGoogleDrive(
+  accessToken: string,
+  folderId: string,
+  fileName: string,
+  mimeType: string,
+  fileBuffer: Buffer
+): Promise<string> {
+  const boundary = `selfbooth_${crypto.randomBytes(12).toString('hex')}`;
+  const metadataJson = JSON.stringify({
+    name: fileName,
+    parents: [folderId],
+  });
+
+  const preamble = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataJson}\r\n` +
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    'utf-8'
+  );
+  const epilogue = Buffer.from(`\r\n--${boundary}--`, 'utf-8');
+  const multipartBody = Buffer.concat([preamble, fileBuffer, epilogue]);
+
+  const uploadRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+  const uploadData = (await uploadRes.json().catch(() => ({}))) as {
+    id?: string;
+    error?: { message?: string };
+  };
+  if (!uploadRes.ok || !uploadData.id) {
+    throw new Error(
+      `Upload Google Drive thất bại: ${uploadData.error?.message || uploadRes.status}`
+    );
+  }
+  return uploadData.id;
+}
+
+export async function ensureOrderDriveFolder(
+  db: DatabaseSync,
+  orderId: string
+): Promise<{
+  mode: DriveSyncMode;
+  folderId: string | null;
+  folderUrl: string | null;
+  accessToken?: string;
+}> {
+  const studio = getRawStudio(db);
+  const mode = normalizeDriveMode(studio?.drive_mode);
+  if (!studio || !studio.drive_connected || mode === 'disabled') {
+    return { mode: 'disabled', folderId: null, folderUrl: null };
+  }
+
+  const order = db
+    .prepare(
+      'SELECT id, order_code, pin_code, customer_name, drive_folder_id, drive_folder_url, created_at FROM orders WHERE id = ?'
+    )
+    .get(orderId) as
+    | {
+        id: string;
+        order_code: string;
+        pin_code: string | null;
+        customer_name: string;
+        drive_folder_id: string | null;
+        drive_folder_url: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (!order) {
+    throw new Error('Không tìm thấy đơn hàng.');
+  }
+
+  const safeCode = sanitizeFileSegment(order.order_code.replace('#', ''));
+  const safePin = order.pin_code ? sanitizeFileSegment(order.pin_code) : '';
+  const safeCustomer = sanitizeFileSegment(order.customer_name);
+  const datePrefix = String(order.created_at || new Date().toISOString()).slice(0, 10);
+
+  if (mode === 'local_folder') {
+    const rootDir = String(studio.drive_local_folder || '').trim();
+    if (!rootDir) {
+      throw new Error('Chưa cấu hình đường dẫn thư mục Google Drive cục bộ.');
+    }
+    const folderLeaf = safePin
+      ? `${safeCode}_PIN${safePin}_${safeCustomer}`
+      : `${safeCode}_${safeCustomer}`;
+    const orderDir = path.join(rootDir, datePrefix, folderLeaf);
+    fs.mkdirSync(orderDir, { recursive: true });
+    if (orderDir !== order.drive_folder_id) {
+      db.prepare(`UPDATE orders SET drive_folder_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
+        orderDir,
+        order.id
+      );
+    }
+    return { mode, folderId: orderDir, folderUrl: order.drive_folder_url ?? null };
+  }
+
+  // google_oauth mode
+  const { clientId, clientSecret } = getEffectiveOAuthCredentials(studio);
+  const refreshToken = String(studio.drive_refresh_token || '').trim();
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw new Error('Thiếu thông tin xác thực Google OAuth.');
+  }
+  const accessToken = await fetchGoogleAccessTokenFromRefresh(clientId, clientSecret, refreshToken);
+
+  let rootFolderId = String(studio.drive_root_folder_id || '').trim();
+  if (!rootFolderId) {
+    const rootName = String(studio.drive_root_folder_name || 'Selfbooth Studio');
+    rootFolderId = await findOrCreateGoogleDriveFolder(accessToken, rootName, null);
+    db.prepare('UPDATE studios SET drive_root_folder_id = ? WHERE id = ?').run(
+      rootFolderId,
+      DEFAULT_STUDIO_ID
+    );
+  }
+
+  let orderFolderId = order.drive_folder_id;
+  let createdOrChanged = false;
+  if (!orderFolderId || orderFolderId.includes('\\') || orderFolderId.includes('/')) {
+    const pinLabel = order.pin_code ? ` - PIN ${order.pin_code}` : '';
+    const folderLabel = `${datePrefix} - ${order.order_code}${pinLabel} - ${order.customer_name}`.slice(0, 120);
+    orderFolderId = await findOrCreateGoogleDriveFolder(accessToken, folderLabel, rootFolderId);
+    createdOrChanged = true;
+  }
+
+  let folderUrl = order.drive_folder_url?.trim() || '';
+  if (createdOrChanged || !folderUrl) {
+    await enablePublicViewerPermission(accessToken, orderFolderId);
+    folderUrl = buildGoogleDriveFolderUrl(orderFolderId);
+    db.prepare(
+      `UPDATE orders
+       SET drive_folder_id = ?, drive_folder_url = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(orderFolderId, folderUrl, order.id);
+
+    const updatedOrder = decorateOrderRow(
+      db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id) as
+        | Record<string, unknown>
+        | undefined
+    );
+    if (updatedOrder) {
+      realtimeHub.emitAdmin('order:updated', updatedOrder);
+      realtimeHub.emitOrder(order.id, 'order:updated', { order: updatedOrder });
+    }
+  }
+
+  return { mode, folderId: orderFolderId, folderUrl, accessToken };
+}
+
+export function getOrderDriveSyncInfo(db: DatabaseSync, orderId: string): MobileDriveSyncInfo {
+  const studio = getRawStudio(db);
+  const mode = normalizeDriveMode(studio?.drive_mode);
+  const connected = Boolean(studio?.drive_connected) && mode !== 'disabled';
+  const orderRow = decorateOrderRow(
+    db
+      .prepare('SELECT drive_folder_id, drive_folder_url FROM orders WHERE id = ?')
+      .get(orderId) as Record<string, unknown> | undefined
+  );
+
+  const counts = db
+    .prepare('SELECT drive_status, COUNT(*) AS cnt FROM photos WHERE order_id = ? GROUP BY drive_status')
+    .all(orderId) as Array<{ drive_status: string; cnt: number }>;
+
+  let total = 0;
+  let synced = 0;
+  let uploading = 0;
+  let pending = 0;
+  let failed = 0;
+  for (const row of counts) {
+    const c = Number(row.cnt || 0);
+    total += c;
+    if (row.drive_status === 'synced') synced = c;
+    else if (row.drive_status === 'uploading') uploading = c;
+    else if (row.drive_status === 'pending') pending = c;
+    else if (row.drive_status === 'failed') failed = c;
+  }
+
+  const folderUrl =
+    typeof orderRow?.drive_folder_url === 'string' && orderRow.drive_folder_url.trim()
+      ? orderRow.drive_folder_url.trim()
+      : null;
+
+  return {
+    connected,
+    mode,
+    folder_url: folderUrl,
+    total_photos: total,
+    synced_photos: synced,
+    uploading_photos: uploading,
+    pending_photos: pending,
+    failed_photos: failed,
+    is_syncing: connected && total > 0 && (uploading > 0 || pending > 0),
+  };
 }
 
 export async function syncSinglePhotoToDrive(
@@ -593,100 +821,36 @@ export async function syncSinglePhotoToDrive(
   db.prepare(`UPDATE photos SET drive_status = 'uploading' WHERE id = ?`).run(photoId);
 
   const safeCode = sanitizeFileSegment(order.order_code.replace('#', ''));
-  const safeCustomer = sanitizeFileSegment(order.customer_name);
-  const datePrefix = String(order.created_at || new Date().toISOString()).slice(0, 10);
   const ext = path.extname(diskPath) || '.jpg';
   const fileName = `Selfbooth_${safeCode}_${photo.id.slice(-6)}${ext}`;
 
   try {
+    const folder = await ensureOrderDriveFolder(db, order.id);
+    if (!folder.folderId) {
+      return { synced: false };
+    }
+
     let driveFileId = '';
-    let orderFolderId = order.drive_folder_id;
-
-    if (mode === 'local_folder') {
-      const rootDir = String(studio.drive_local_folder || '').trim();
-      if (!rootDir) {
-        throw new Error('Chưa cấu hình đường dẫn thư mục Google Drive cục bộ.');
-      }
-      const orderDir = path.join(rootDir, datePrefix, `${safeCode}_${safeCustomer}`);
-      fs.mkdirSync(orderDir, { recursive: true });
-      const targetPath = path.join(orderDir, fileName);
+    if (folder.mode === 'local_folder') {
+      const targetPath = path.join(folder.folderId, fileName);
       fs.copyFileSync(diskPath, targetPath);
-      orderFolderId = orderDir;
       driveFileId = targetPath;
-    } else if (mode === 'google_oauth') {
-      const { clientId, clientSecret } = getEffectiveOAuthCredentials(studio);
-      const refreshToken = String(studio.drive_refresh_token || '').trim();
-      if (!clientId || !clientSecret || !refreshToken) {
-        throw new Error('Thiếu thông tin xác thực Google OAuth.');
-      }
-      const accessToken = await fetchGoogleAccessTokenFromRefresh(
-        clientId,
-        clientSecret,
-        refreshToken
-      );
-
-      let rootFolderId = String(studio.drive_root_folder_id || '').trim();
-      if (!rootFolderId) {
-        const rootName = String(studio.drive_root_folder_name || 'Selfbooth Studio');
-        rootFolderId = await findOrCreateGoogleDriveFolder(accessToken, rootName, null);
-        db.prepare('UPDATE studios SET drive_root_folder_id = ? WHERE id = ?').run(
-          rootFolderId,
-          DEFAULT_STUDIO_ID
-        );
-      }
-
-      // If existing drive_folder_id looks like a local filesystem path, ignore it for cloud Drive
-      if (!orderFolderId || orderFolderId.includes('\\') || orderFolderId.includes('/')) {
-        const folderLabel = `${datePrefix} - ${order.order_code} - ${order.customer_name}`.slice(0, 120);
-        orderFolderId = await findOrCreateGoogleDriveFolder(accessToken, folderLabel, rootFolderId);
-      }
-
+    } else if (folder.mode === 'google_oauth' && folder.accessToken) {
       const fileBuffer = fs.readFileSync(diskPath);
       const mimeType = ext.toLowerCase() === '.png' ? 'image/png' : 'image/jpeg';
-      const boundary = `selfbooth_${crypto.randomBytes(12).toString('hex')}`;
-      const metadataJson = JSON.stringify({
-        name: fileName,
-        parents: [orderFolderId],
-      });
-
-      const preamble = Buffer.from(
-        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataJson}\r\n` +
-          `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
-        'utf-8'
+      driveFileId = await uploadBufferToGoogleDrive(
+        folder.accessToken,
+        folder.folderId,
+        fileName,
+        mimeType,
+        fileBuffer
       );
-      const epilogue = Buffer.from(`\r\n--${boundary}--`, 'utf-8');
-      const multipartBody = Buffer.concat([preamble, fileBuffer, epilogue]);
-
-      const uploadRes = await fetch(
-        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': `multipart/related; boundary=${boundary}`,
-          },
-          body: multipartBody,
-        }
-      );
-      const uploadData = (await uploadRes.json().catch(() => ({}))) as {
-        id?: string;
-        error?: { message?: string };
-      };
-      if (!uploadRes.ok || !uploadData.id) {
-        throw new Error(
-          `Upload Google Drive thất bại: ${uploadData.error?.message || uploadRes.status}`
-        );
-      }
-      driveFileId = uploadData.id;
     }
 
     db.prepare(`UPDATE photos SET drive_status = 'synced', drive_file_id = ? WHERE id = ?`).run(
       driveFileId,
       photoId
     );
-    if (orderFolderId && orderFolderId !== order.drive_folder_id) {
-      db.prepare(`UPDATE orders SET drive_folder_id = ? WHERE id = ?`).run(orderFolderId, order.id);
-    }
     const updatedOrder = updateOrderSyncedCount(db, order.id);
 
     db.prepare(
@@ -700,6 +864,7 @@ export async function syncSinglePhotoToDrive(
     realtimeHub.emitOrder(order.id, 'photo:updated', updatedPhoto);
     if (updatedOrder) {
       realtimeHub.emitAdmin('order:updated', updatedOrder);
+      realtimeHub.emitOrder(order.id, 'order:updated', { order: updatedOrder });
     }
     return { synced: true };
   } catch (err) {
@@ -708,6 +873,108 @@ export async function syncSinglePhotoToDrive(
     db.prepare(`UPDATE studios SET drive_last_error = ? WHERE id = ?`).run(msg, DEFAULT_STUDIO_ID);
     return { synced: false, error: msg };
   }
+}
+
+export async function syncOrderPhotosToDrive(db: DatabaseSync, orderId: string): Promise<void> {
+  const studio = getRawStudio(db);
+  if (!studio?.drive_connected || normalizeDriveMode(studio.drive_mode) === 'disabled') {
+    return;
+  }
+
+  try {
+    await ensureOrderDriveFolder(db, orderId);
+    const unsynced = db
+      .prepare(
+        `SELECT id FROM photos WHERE order_id = ? AND drive_status IN ('pending', 'failed') ORDER BY captured_at ASC`
+      )
+      .all(orderId) as Array<{ id: string }>;
+
+    for (const row of unsynced) {
+      await syncSinglePhotoToDrive(db, row.id);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    db.prepare(`UPDATE studios SET drive_last_error = ? WHERE id = ?`).run(msg, DEFAULT_STUDIO_ID);
+  }
+}
+
+export function queueOrderDriveSync(db: DatabaseSync, orderId: string): void {
+  const studio = getRawStudio(db);
+  if (!studio?.drive_connected || normalizeDriveMode(studio.drive_mode) === 'disabled') {
+    return;
+  }
+  setImmediate(() => {
+    void syncOrderPhotosToDrive(db, orderId);
+  });
+}
+
+export async function syncRenderedPrintToDrive(
+  db: DatabaseSync,
+  orderId: string,
+  renderedDiskPath: string,
+  displayFileName?: string
+): Promise<{ synced: boolean; error?: string }> {
+  const studio = getRawStudio(db);
+  const mode = normalizeDriveMode(studio?.drive_mode);
+  if (!studio || !studio.drive_connected || mode === 'disabled') {
+    return { synced: false };
+  }
+  if (!fs.existsSync(renderedDiskPath)) {
+    return { synced: false, error: 'Không tìm thấy file khung in trên đĩa.' };
+  }
+
+  try {
+    const folder = await ensureOrderDriveFolder(db, orderId);
+    if (!folder.folderId) return { synced: false };
+
+    const order = db.prepare('SELECT order_code FROM orders WHERE id = ?').get(orderId) as
+      | { order_code: string }
+      | undefined;
+    const safeCode = sanitizeFileSegment((order?.order_code || orderId).replace('#', ''));
+    const fileName = displayFileName || `KhungIn_${safeCode}_300dpi.png`;
+
+    if (folder.mode === 'local_folder') {
+      const targetPath = path.join(folder.folderId, fileName);
+      fs.copyFileSync(renderedDiskPath, targetPath);
+    } else if (folder.mode === 'google_oauth' && folder.accessToken) {
+      const fileBuffer = fs.readFileSync(renderedDiskPath);
+      await uploadBufferToGoogleDrive(
+        folder.accessToken,
+        folder.folderId,
+        fileName,
+        'image/png',
+        fileBuffer
+      );
+    }
+
+    db.prepare(
+      `UPDATE studios
+       SET drive_last_sync_at = datetime('now', 'localtime'),
+           drive_last_error = NULL
+       WHERE id = ?`
+    ).run(DEFAULT_STUDIO_ID);
+
+    return { synced: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    db.prepare(`UPDATE studios SET drive_last_error = ? WHERE id = ?`).run(msg, DEFAULT_STUDIO_ID);
+    return { synced: false, error: msg };
+  }
+}
+
+export function queueRenderedPrintDriveSync(
+  db: DatabaseSync,
+  orderId: string,
+  renderedDiskPath: string,
+  displayFileName?: string
+): void {
+  const studio = getRawStudio(db);
+  if (!studio?.drive_connected || normalizeDriveMode(studio.drive_mode) === 'disabled') {
+    return;
+  }
+  setImmediate(() => {
+    void syncRenderedPrintToDrive(db, orderId, renderedDiskPath, displayFileName);
+  });
 }
 
 export function queuePhotoDriveSync(db: DatabaseSync, photoId: string): void {

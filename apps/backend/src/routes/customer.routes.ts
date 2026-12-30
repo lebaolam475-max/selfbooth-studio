@@ -23,6 +23,10 @@ import {
 } from '../services/payment.service.js';
 import { calculateOrderPricing, type PackageRow } from '../services/pricing.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import {
+  getActiveShootingOrderForRoom,
+  releaseRoomsForOrder,
+} from '../services/room-session.service.js';
 import { getNetworkInfo } from '../services/network.service.js';
 import { renderNonDestructivePrint } from '../services/render-engine.service.js';
 import { getEnrichedRooms } from './rooms.routes.js';
@@ -120,9 +124,7 @@ function getCustomerOrderDetail(db: DatabaseSync, orderId: string) {
 
     // Check if the room currently has an active shooting order
     if (order.room_id) {
-      const shooting = db
-        .prepare(`SELECT ends_at FROM orders WHERE room_id = ? AND status = 'shooting' LIMIT 1`)
-        .get(order.room_id as string) as { ends_at: string | null } | undefined;
+      const shooting = getActiveShootingOrderForRoom(db, order.room_id as string);
       if (shooting?.ends_at) {
         estimatedWaitMinutes += Math.max(
           1,
@@ -529,9 +531,10 @@ export function createCustomerRouter(db: DatabaseSync): Router {
     );
 
     // Free room if it was shooting this order
-    db.prepare(`UPDATE rooms SET live_status = 'idle', current_order_id = NULL WHERE current_order_id = ?`).run(
-      order.id as string
-    );
+    releaseRoomsForOrder(db, order.id as string, [
+      order.bound_room_id as string | null,
+      order.room_id as string | null,
+    ]);
 
     const job = db
       .prepare(

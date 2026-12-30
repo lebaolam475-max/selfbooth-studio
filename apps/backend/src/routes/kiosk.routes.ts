@@ -3,9 +3,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { DEFAULT_STUDIO_ID } from '../db/seed.js';
 import { requireOwnerOrKioskPin } from '../services/auth.service.js';
+import { queueOrderDriveSync } from '../services/drive-sync.service.js';
 import { generateSessionToken } from '../services/pin.service.js';
 import { getNetworkInfo } from '../services/network.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
+import {
+  activeShootingOrderWhere,
+  getActiveShootingOrderForRoom,
+  releaseRoomsForOrder,
+} from '../services/room-session.service.js';
 import { nowVnIso } from '../services/time.service.js';
 import { getEditSessionTtlMinutes, getEditSessionTtlMs } from './mobile.routes.js';
 import { getEnrichedRooms } from './rooms.routes.js';
@@ -100,15 +106,7 @@ export function createKioskRouter(db: DatabaseSync): Router {
 
     // Warn if this Kiosk room already has another active (unfinished) session
     if (parsed.data.room_id) {
-      const busy = db
-        .prepare(
-          `SELECT order_code FROM orders
-           WHERE COALESCE(bound_room_id, room_id) = ?
-             AND status = 'shooting'
-             AND kiosk_finished_at IS NULL
-             AND deleted_at IS NULL`
-        )
-        .get(parsed.data.room_id) as { order_code: string } | undefined;
+      const busy = getActiveShootingOrderForRoom(db, parsed.data.room_id);
       if (busy) {
         res.status(409).json({
           error: `Phòng này đang có phiên ${busy.order_code} chưa kết thúc. Vui lòng thử phòng còn lại hoặc gọi nhân viên.`,
@@ -148,15 +146,7 @@ export function createKioskRouter(db: DatabaseSync): Router {
     db.exec('BEGIN IMMEDIATE');
     try {
       // Check room isn't already occupied by another active shooting session
-      const roomBusy = db
-        .prepare(
-          `SELECT id, order_code FROM orders
-           WHERE COALESCE(bound_room_id, room_id) = ?
-             AND status = 'shooting'
-             AND kiosk_finished_at IS NULL
-             AND deleted_at IS NULL`
-        )
-        .get(room_id) as { id: string; order_code: string } | undefined;
+      const roomBusy = getActiveShootingOrderForRoom(db, room_id);
       if (roomBusy) {
         db.exec('ROLLBACK');
         res.status(409).json({
@@ -273,7 +263,7 @@ export function createKioskRouter(db: DatabaseSync): Router {
                 o.started_at, o.ends_at, o.shots_taken, o.max_shots, o.pin_status
          FROM orders o
          LEFT JOIN rooms r ON r.id = COALESCE(o.bound_room_id, o.room_id)
-         WHERE o.status = 'shooting' AND o.kiosk_finished_at IS NULL AND o.deleted_at IS NULL
+         WHERE ${activeShootingOrderWhere('o')}
          ORDER BY o.started_at DESC`
       )
       .all();
@@ -338,22 +328,11 @@ export function createKioskRouter(db: DatabaseSync): Router {
       orderId
     );
 
-    if (roomId) {
-      db.prepare(
-        `UPDATE rooms
-         SET live_status = 'idle',
-             current_order_id = NULL,
-             updated_at = datetime('now', 'localtime')
-         WHERE id = ? AND (current_order_id = ? OR current_order_id IS NULL)`
-      ).run(roomId, orderId);
-    }
-    db.prepare(
-      `UPDATE rooms
-       SET live_status = 'idle',
-           current_order_id = NULL,
-           updated_at = datetime('now', 'localtime')
-       WHERE current_order_id = ?`
-    ).run(orderId);
+    releaseRoomsForOrder(db, orderId, [
+      roomId || null,
+      existing.bound_room_id as string | null,
+      existing.room_id as string | null,
+    ]);
 
     const updatedOrder = getOrderWithRoom(db, orderId);
     const rooms = getEnrichedRooms(db);
@@ -369,6 +348,9 @@ export function createKioskRouter(db: DatabaseSync): Router {
       mobile_session_expires_at: expiresAt,
     });
     realtimeHub.emitOrder(orderId, 'order:updated', { order: updatedOrder });
+
+    // Background: create order subfolder on Google Drive, enable Anyone-Viewer sharing & sync all originals
+    queueOrderDriveSync(db, orderId);
 
     res.json({
       ok: true,
@@ -401,7 +383,7 @@ export function createKioskRouter(db: DatabaseSync): Router {
     if (recovery_token) {
       const cleanToken = recovery_token.trim().toUpperCase();
       targetOrder = db
-        .prepare(`SELECT * FROM orders WHERE UPPER(recovery_token) = ? AND status = 'shooting' AND deleted_at IS NULL`)
+        .prepare(`SELECT * FROM orders WHERE UPPER(recovery_token) = ? AND ${activeShootingOrderWhere()}`)
         .get(cleanToken) as Record<string, unknown> | undefined;
 
       if (!targetOrder) {
@@ -424,7 +406,7 @@ export function createKioskRouter(db: DatabaseSync): Router {
         return;
       }
       targetOrder = db
-        .prepare(`SELECT * FROM orders WHERE id = ? AND status = 'shooting' AND deleted_at IS NULL`)
+        .prepare(`SELECT * FROM orders WHERE id = ? AND ${activeShootingOrderWhere()}`)
         .get(order_id) as Record<string, unknown> | undefined;
       if (!targetOrder) {
         res.status(404).json({ error: 'Không tìm thấy phiên đang chụp để khôi phục.' });
