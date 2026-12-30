@@ -62,6 +62,7 @@ export function createApp(db: DatabaseSync) {
         'Authorization',
         'X-Requested-With',
         'X-Kiosk-Staff-Pin',
+        'X-Customer-Token',
         'ngrok-skip-browser-warning',
         'Bypass-Tunnel-Reminder',
       ],
@@ -128,16 +129,12 @@ export function createApp(db: DatabaseSync) {
     });
   }
 
-  // Redirect /m (old counter payment notice) straight to /staff, while preserving /m/s/:sessionToken 100%
-  app.get(/^\/m\/?$/, (_req, res) => {
-    res.redirect(302, '/staff');
-  });
-
-  // Serve built Customer Mobile Web at /m when available (preserves /m/s/:sessionToken 100%)
+  // Serve built Customer Mobile Web at /m and /my (Customer Phone Portal + /m/s/:sessionToken)
   const customerDistDir = path.resolve(__dirname, '../../customer-web/dist');
   if (fs.existsSync(customerDistDir)) {
     app.use('/m', express.static(customerDistDir));
-    app.get(/^\/m(\/.*)?$/, (_req, res) => {
+    app.use('/my', express.static(customerDistDir));
+    app.get(/^\/(m|my)(\/.*)?$/, (_req, res) => {
       res.sendFile(path.join(customerDistDir, 'index.html'));
     });
   }
@@ -154,7 +151,7 @@ export function createApp(db: DatabaseSync) {
     app.get(/^\/(admin|staff)(\/.*)?$/, (_req, res) => {
       res.sendFile(path.join(adminDistDir, 'index.html'));
     });
-    app.get(/^\/(?!api|uploads|socket\.io|m(\/|$)|booth(\/|$)).*/, (_req, res) => {
+    app.get(/^\/(?!api|uploads|socket\.io|m(\/|$)|my(\/|$)|booth(\/|$)).*/, (_req, res) => {
       res.redirect(302, '/admin');
     });
   }

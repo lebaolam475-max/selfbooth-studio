@@ -29,7 +29,16 @@ import {
   getCubeFileMeta,
   renderLutPreviewBuffer,
 } from '../services/lut.service.js';
-import { decorateOrderRow } from '../services/payment.service.js';
+import { buildVietQrPayload, decorateOrderRow } from '../services/payment.service.js';
+import {
+  computeOrderAlbumMeta,
+  issueCustomerSession,
+  listActiveCustomerOrdersByPhone,
+  normalizeVnPhone,
+  resolveCustomerAuth,
+  upsertCustomer,
+} from '../services/customer-auth.service.js';
+import type { CustomerProfile } from '@selfbooth/shared';
 import { generateId, generateSessionToken } from '../services/pin.service.js';
 import { triggerAutoPrintPhoto } from '../services/printer.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
@@ -250,18 +259,80 @@ function getMobilePhase(order: Record<string, unknown>): MobileSessionPhase {
   return 'editing';
 }
 
-function isMobileSessionExpired(order: Record<string, unknown>): boolean {
+function isMobileSessionExpired(db: DatabaseSync, order: Record<string, unknown>): boolean {
   const status = String(order.status ?? '');
-  // Never expire viewing/downloading once printed, or while waiting in the print queue
-  if (status === 'printed' || status === 'waiting_print') return false;
-  const expiryRaw = order.edit_token_expires_at || order.mobile_session_expires_at;
-  if (!expiryRaw) return false;
-  const expMs = Date.parse(String(expiryRaw));
-  if (Number.isNaN(expMs)) return false;
-  return Date.now() > expMs;
+  if (status === 'cancelled' || status === 'expired') return true;
+  if (String(order.payment_status ?? '') !== 'PAID') return false;
+  const albumMeta = computeOrderAlbumMeta(db, order);
+  return albumMeta.is_expired;
 }
 
-export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
+function computeQueueSnapshot(db: DatabaseSync, order: Record<string, unknown>) {
+  const rooms = getEnrichedRooms(db);
+  const operationalRooms = rooms.filter((r) => r.live_status !== 'maintenance');
+  const roomCount = Math.max(1, operationalRooms.length);
+  const hasIdleRoom = operationalRooms.some((r) => r.live_status === 'idle');
+
+  let peopleAhead = 0;
+  let estimatedWaitMinutes = 0;
+  let isYourTurn = false;
+
+  if (order.status === 'waiting' && order.payment_status === 'PAID') {
+    const aheadRows = db
+      .prepare(
+        `SELECT duration_minutes FROM orders
+         WHERE status = 'waiting'
+           AND payment_status = 'PAID'
+           AND deleted_at IS NULL
+           AND id != ?
+           AND (queue_priority > ? OR (queue_priority = ? AND queue_number < ?))`
+      )
+      .all(
+        String(order.id),
+        Number(order.queue_priority ?? 0),
+        Number(order.queue_priority ?? 0),
+        Number(order.queue_number ?? 0)
+      ) as Array<{ duration_minutes: number }>;
+
+    peopleAhead = aheadRows.length;
+    const totalAheadMins = aheadRows.reduce((s, r) => s + (r.duration_minutes || 15), 0);
+
+    if (peopleAhead === 0 && hasIdleRoom) {
+      isYourTurn = true;
+      estimatedWaitMinutes = 0;
+    } else {
+      const busyMinWait = hasIdleRoom
+        ? 0
+        : Math.min(
+            ...operationalRooms.map((r) => {
+              if (r.active_order?.ends_at) {
+                return Math.max(1, Math.ceil((Date.parse(r.active_order.ends_at) - Date.now()) / 60000));
+              }
+              return 5;
+            })
+          );
+      estimatedWaitMinutes = busyMinWait + Math.ceil(totalAheadMins / roomCount);
+    }
+  } else if (order.status === 'shooting') {
+    isYourTurn = true;
+  }
+
+  return {
+    rooms,
+    queue: {
+      queue_number: Number(order.queue_number ?? 0),
+      people_ahead: peopleAhead,
+      estimated_wait_minutes: estimatedWaitMinutes,
+      is_your_turn: isYourTurn,
+    },
+  };
+}
+
+export function buildMobileSessionPayload(
+  db: DatabaseSync,
+  orderId: string,
+  customerAuth: CustomerProfile | null = null
+) {
   const rawOrder = db
     .prepare(
       `SELECT o.*, r.name AS room_name, r.live_status AS room_live_status,
@@ -333,9 +404,34 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
     }
   }
 
-  const expiryDays = studio?.album_expiry_days ?? 7;
-  const createdMs = Date.parse(String(order.created_at).replace(' ', 'T')) || Date.now();
-  const albumExpiresAt = new Date(createdMs + expiryDays * 86400000).toISOString();
+  const albumMeta = computeOrderAlbumMeta(db, order);
+  const { rooms, queue } = computeQueueSnapshot(db, order);
+  const activePackages = db
+    .prepare(`SELECT * FROM packages WHERE status = 'active' ORDER BY sort_order ASC`)
+    .all();
+
+  const orderNormalizedPhone = normalizeVnPhone(order.customer_phone);
+  const hasOrderPhone = Boolean(orderNormalizedPhone);
+  const browserMatchesOrder = Boolean(
+    customerAuth && (!hasOrderPhone || customerAuth.phone === orderNormalizedPhone)
+  );
+  const needsPhoneLogin = !hasOrderPhone || !browserMatchesOrder;
+  const customerOrders = customerAuth
+    ? listActiveCustomerOrdersByPhone(db, customerAuth.phone)
+    : [];
+
+  const transferCode = String(
+    order.transfer_code || `SB${String(order.order_code).replace(/\D/g, '')}`
+  );
+  const vietqr =
+    order.payment_status === 'PENDING_PAYMENT'
+      ? buildVietQrPayload(
+          db,
+          transferCode,
+          Number(order.final_amount ?? order.total_amount ?? 0),
+          (order.qr_expires_at as string | null) ?? null
+        )
+      : null;
 
   return {
     order,
@@ -346,7 +442,7 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
       phone: studio?.phone ?? '',
     },
     mobile_phase: getMobilePhase(order),
-    mobile_expired: isMobileSessionExpired(order),
+    mobile_expired: isMobileSessionExpired(db, order),
     mobile_session_expires_at: (order.mobile_session_expires_at as string | null) ?? null,
     edit_token: (order.edit_token as string | null) ?? null,
     edit_token_expires_at: (order.edit_token_expires_at as string | null) ?? null,
@@ -359,12 +455,16 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
     luts,
     print_jobs: printJobs,
     saved_edit: savedEdit,
-    album: {
-      expiry_days: expiryDays,
-      expires_at: albumExpiresAt,
-    },
+    album: albumMeta,
     album_theme: getAlbumThemeConfig(db),
     album_engagement: getOrderAlbumEngagement(db, orderId),
+    queue,
+    rooms,
+    vietqr,
+    needs_phone_login: needsPhoneLogin,
+    customer: customerAuth,
+    customer_orders: customerOrders,
+    packages: activePackages,
   };
 }
 
@@ -406,13 +506,91 @@ export function createMobileRouter(db: DatabaseSync): Router {
       return;
     }
 
-    const payload = buildMobileSessionPayload(db, String(order.id));
+    const customerAuth = resolveCustomerAuth(db, req);
+    const payload = buildMobileSessionPayload(db, String(order.id), customerAuth);
     if (!payload) {
       res.status(404).json({ error: 'Không tìm thấy dữ liệu phiên chụp.' });
       return;
     }
 
     res.json(payload);
+  });
+
+  /**
+   * POST /api/mobile/session/:token/bind-phone
+   * Case 1: Customer scans QR at counter (/m/s/:sessionToken) and enters their Vietnamese phone number.
+   * Normalizes phone, binds to order (if unbound or matching), upserts customers table,
+   * and issues a 5-day HttpOnly session cookie + customer_token.
+   */
+  router.post('/session/:token/bind-phone', (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    if (!token) {
+      res.status(400).json({ error: 'Thiếu mã phiên điện thoại.' });
+      return;
+    }
+
+    const order = loadOrderByToken(db, token);
+    if (!order || order.status === 'cancelled' || order.status === 'expired') {
+      res.status(404).json({ error: 'Không tìm thấy đơn hàng hoặc đơn đã bị hủy.' });
+      return;
+    }
+
+    const normalizedPhone = normalizeVnPhone(req.body?.phone ?? req.body?.customer_phone);
+    if (!normalizedPhone) {
+      res.status(400).json({
+        error: 'Số điện thoại không hợp lệ. Vui lòng nhập đúng 10 số (VD: 0987 654 321 hoặc +84...).',
+      });
+      return;
+    }
+
+    const existingOrderPhone = normalizeVnPhone(order.customer_phone);
+    if (existingOrderPhone && existingOrderPhone !== normalizedPhone) {
+      res.status(403).json({
+        error: 'Số điện thoại không khớp với đơn hàng này. Vui lòng nhập đúng SĐT đã gắn với đơn.',
+      });
+      return;
+    }
+
+    const rawName = typeof req.body?.customer_name === 'string' ? req.body.customer_name.trim() : '';
+    const currentOrderName = String(order.customer_name ?? '').trim();
+    const shouldUpdateName = Boolean(rawName) && (!currentOrderName || currentOrderName === 'Khách vãng lai');
+
+    db.prepare(
+      `UPDATE orders
+       SET customer_phone = ?,
+           customer_name = CASE WHEN ? != '' THEN ? ELSE customer_name END,
+           updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(
+      normalizedPhone,
+      shouldUpdateName ? rawName : '',
+      shouldUpdateName ? rawName : currentOrderName,
+      String(order.id)
+    );
+
+    const customer = upsertCustomer(
+      db,
+      normalizedPhone,
+      rawName || (currentOrderName !== 'Khách vãng lai' ? currentOrderName : undefined)
+    );
+    if (!customer) {
+      res.status(500).json({ error: 'Không thể khởi tạo phiên khách hàng.' });
+      return;
+    }
+
+    const customerToken = issueCustomerSession(db, req, res, customer);
+    const updatedSession = buildMobileSessionPayload(db, String(order.id), customer);
+
+    realtimeHub.emitAdmin('order:updated', updatedSession?.order);
+    realtimeHub.emitStaff('staff:updated', { reason: 'customer_phone_bound', order_id: String(order.id) });
+
+    res.json({
+      ok: true,
+      customer,
+      customer_token: customerToken,
+      customer_orders: listActiveCustomerOrdersByPhone(db, customer.phone),
+      session: updatedSession,
+    });
   });
 
   /**
@@ -750,7 +928,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
       order.room_id as string | null,
     ]);
 
-    const sessionPayload = buildMobileSessionPayload(db, orderId);
+    const sessionPayload = buildMobileSessionPayload(db, orderId, resolveCustomerAuth(db, req));
     const rooms = getEnrichedRooms(db);
 
     for (const rid of freedRoomIds) {
@@ -824,7 +1002,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
         });
         return;
       }
-      if (isMobileSessionExpired(order)) {
+      if (isMobileSessionExpired(db, order)) {
         res.status(410).json({
           error: 'Phiên chỉnh ảnh trên điện thoại đã hết hạn.',
           code: 'SESSION_EXPIRED',
@@ -923,7 +1101,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
         }
       }
 
-      const sessionPayload = buildMobileSessionPayload(db, orderId);
+      const sessionPayload = buildMobileSessionPayload(db, orderId, resolveCustomerAuth(db, req));
       realtimeHub.emitOrder(orderId, 'order:updated', { order: sessionPayload?.order });
 
       res.status(201).json({
@@ -974,7 +1152,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
       }
     }
 
-    const sessionPayload = buildMobileSessionPayload(db, orderId);
+    const sessionPayload = buildMobileSessionPayload(db, orderId, resolveCustomerAuth(db, req));
     res.json({ ok: true, session: sessionPayload });
   });
 
@@ -1019,7 +1197,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
       return;
     }
 
-    if (isMobileSessionExpired(order)) {
+    if (isMobileSessionExpired(db, order)) {
       res.status(410).json({
         error: 'Phiên chỉnh ảnh trên điện thoại đã hết hạn. Vui lòng liên hệ quầy hỗ trợ.',
         code: 'SESSION_EXPIRED',
@@ -1295,7 +1473,7 @@ export function createMobileRouter(db: DatabaseSync): Router {
       )
       .get(jobId);
 
-    const sessionPayload = buildMobileSessionPayload(db, orderId);
+    const sessionPayload = buildMobileSessionPayload(db, orderId, resolveCustomerAuth(db, req));
     const rooms = getEnrichedRooms(db);
 
     const notification: PrintRequestNotification = {

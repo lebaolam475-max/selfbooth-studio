@@ -460,6 +460,7 @@ export interface Order {
   transfer_code: string | null;
   qr_expires_at: string | null;
   paid_at: string | null;
+  expires_at?: string | null;
   approved_by: string | null;
   payment_reference: string | null;
   provider_tx_id?: string | null;
@@ -601,7 +602,50 @@ export interface CustomerOrderDetail {
   album: {
     expiry_days: number;
     expires_at: string;
+    days_remaining?: number;
+    is_expired?: boolean;
+    expires_date_ddmm?: string;
+    countdown_label?: string;
   };
+  customer?: CustomerProfile | null;
+  customer_token?: string | null;
+}
+
+export interface CustomerProfile {
+  id: string;
+  phone: string;
+  formatted_phone: string;
+  name: string;
+  last_login_at?: string | null;
+  created_at?: string;
+}
+
+export interface CustomerOrderSummary {
+  id: string;
+  order_code: string;
+  pin_code: string | null;
+  pin_status: PinStatus;
+  session_token: string;
+  status: OrderStatus;
+  payment_status: PaymentStatus;
+  payment_method: PaymentMethod;
+  package_name_snapshot: string;
+  people_count: number;
+  final_amount: number;
+  queue_number: number;
+  room_name: string | null;
+  photos_count: number;
+  paid_at: string | null;
+  created_at: string;
+  expires_at: string;
+  days_remaining: number;
+  expires_date_ddmm: string;
+}
+
+export interface CustomerAuthMeResponse {
+  authenticated: boolean;
+  customer: CustomerProfile | null;
+  orders: CustomerOrderSummary[];
 }
 
 export interface ColorPreset {
@@ -791,9 +835,25 @@ export interface MobileSessionResponse {
   album: {
     expiry_days: number;
     expires_at: string;
+    days_remaining?: number;
+    is_expired?: boolean;
+    expires_date_ddmm?: string;
+    countdown_label?: string;
   };
   album_theme: AlbumThemeConfig;
   album_engagement: AlbumEngagement;
+  queue?: {
+    queue_number: number;
+    people_ahead: number;
+    estimated_wait_minutes: number;
+    is_your_turn: boolean;
+  };
+  rooms?: Room[];
+  vietqr?: VietQrInfo | null;
+  needs_phone_login?: boolean;
+  customer?: CustomerProfile | null;
+  customer_orders?: CustomerOrderSummary[];
+  packages?: PhotoPackage[];
 }
 
 export interface PrintRequestNotification {

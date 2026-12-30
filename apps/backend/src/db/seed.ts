@@ -100,7 +100,7 @@ export function ensureOperationalDefaults(
     '39 Phùng Hưng, Hoàn Kiếm, Hà Nội',
     '0342 216 669',
     '09:00 - 22:00',
-    7,
+    5,
     '123456',
     'MB',
     '0342216669',

@@ -20,11 +20,18 @@ interface StaffReceiptModalProps {
 export function StaffReceiptModal({
   order,
   studio,
+  publicBaseUrl,
   onNotify,
   onClose,
 }: StaffReceiptModalProps) {
   const [printing, setPrinting] = useState(false);
   if (!order) return null;
+
+  const base = (publicBaseUrl || window.location.origin).replace(/\/+$/, '');
+  const sessionUrl = `${base}/m/s/${encodeURIComponent(order.session_token)}`;
+  const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data=${encodeURIComponent(
+    sessionUrl
+  )}`;
 
   async function handlePrintReceipt() {
     if (!order) return;
@@ -114,6 +121,23 @@ export function StaffReceiptModal({
             </div>
           </div>
 
+          {/* Order Customer QR (/m/s/:sessionToken) — shown on screen & printed on 80mm thermal receipt */}
+          <div className="rounded-xl border-2 border-[#18181B] bg-white p-3 space-y-2">
+            <div className="mx-auto w-36 h-36 rounded-lg border border-zinc-300 bg-white p-1 flex items-center justify-center">
+              <img
+                src={qrImgUrl}
+                alt={`QR đơn ${order.order_code}`}
+                className="w-full h-full object-contain"
+              />
+            </div>
+            <div className="text-[11px] font-black text-[#18181B] leading-snug">
+              Quét QR nhập SĐT để xem lượt chờ &amp; nhận ảnh (lưu 5 ngày)
+            </div>
+            <div className="text-[10px] font-semibold text-zinc-500 break-all">
+              {sessionUrl}
+            </div>
+          </div>
+
           <div className="text-xs text-zinc-700 space-y-1.5">
             <div className="font-black text-[#18181B]">
               👉 MỜI BẠN VÀO PHÒNG TRỐNG (PHÒNG 1 HOẶC PHÒNG 2)
@@ -121,9 +145,6 @@ export function StaffReceiptModal({
             <p className="leading-relaxed">
               Nhập mã PIN <strong>{order.pin_code ?? '---'}</strong> trên màn hình Kiosk để bắt đầu chụp!
             </p>
-            <div className="pt-1.5 px-3 py-2 rounded-xl bg-[#F5D0FE]/45 border border-dashed border-[#18181B] text-[11px] font-bold text-[#18181B] leading-relaxed">
-              📱 Chụp xong trong phòng sẽ có <strong>mã QR lớn trên Kiosk</strong> để quét, tự chỉnh màu &amp; gửi in trên điện thoại.
-            </div>
           </div>
         </div>
 

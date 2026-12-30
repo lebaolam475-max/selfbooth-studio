@@ -390,10 +390,11 @@ test('Shifts & Counter Workflow: /m redirect, Open Shift, Blind Mode, Lock/Resum
   process.env.OWNER_PASSWORD = 'ShiftOwner#2026';
   const srv = await startFreshServer();
   try {
-    // 1. /m redirects 302 to /staff
-    const mRedirect = await fetch(`${srv.baseUrl}/m`, { redirect: 'manual' });
-    assert.equal(mRedirect.status, 302);
-    assert.equal(mRedirect.headers.get('location'), '/staff');
+    // 1. /m and /my serve Customer Phone Portal (no longer redirecting to /staff)
+    const mRes = await fetch(`${srv.baseUrl}/m`, { redirect: 'manual' });
+    assert.notEqual(mRes.headers.get('location'), '/staff');
+    const myRes = await fetch(`${srv.baseUrl}/my`, { redirect: 'manual' });
+    assert.notEqual(myRes.headers.get('location'), '/staff');
 
     // 2. Owner logs in & creates 2 staff members in staff_members table
     const ownerLogin = await fetch(`${srv.baseUrl}/api/auth/owner/login`, {

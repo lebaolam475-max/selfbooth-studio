@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { CustomerPortalHome } from './components/CustomerPortalHome';
 import { MobileSessionApp } from './components/mobile/MobileSessionApp';
 
-function extractSessionTokenFromUrl(): string | null {
-  const pathMatch = window.location.pathname.match(/^(?:\/m)?\/s\/([^/?#]+)/);
+function extractSessionTokenFromUrl(pathname: string, search: string): string | null {
+  const pathMatch = pathname.match(/^(?:\/(?:m|my))?\/s\/([^/?#]+)/);
   if (pathMatch?.[1]) {
     try {
       return decodeURIComponent(pathMatch[1]).trim() || null;
@@ -10,33 +11,48 @@ function extractSessionTokenFromUrl(): string | null {
       return pathMatch[1].trim() || null;
     }
   }
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(search);
   const queryToken = params.get('token')?.trim();
   return queryToken || null;
 }
 
 export default function App() {
-  // BẮT BUỘC giữ nguyên 100% luồng khách quét QR phòng chụp /m/s/:sessionToken
-  const sessionToken = extractSessionTokenFromUrl();
-  if (sessionToken) {
-    return <MobileSessionApp sessionToken={sessionToken} />;
-  }
-  return <RedirectToStaff />;
-}
+  const [sessionToken, setSessionToken] = useState<string | null>(() =>
+    extractSessionTokenFromUrl(window.location.pathname, window.location.search)
+  );
 
-function RedirectToStaff() {
   useEffect(() => {
-    window.location.replace('/staff');
+    const onPopState = () => {
+      setSessionToken(extractSessionTokenFromUrl(window.location.pathname, window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  return (
-    <div className="min-h-dvh flex items-center justify-center bg-[#FFFDF9] p-4">
-      <div className="neo-card bg-[#FFE066] px-6 py-4 text-sm font-black text-[#18181B] text-center space-y-2">
-        <div>Đang chuyển sang màn hình Quầy nhân viên (/staff)...</div>
-        <a href="/staff" className="underline text-xs font-bold block">
-          Bấm vào đây nếu không tự chuyển trang
-        </a>
-      </div>
-    </div>
-  );
+  const handleOpenSessionToken = useCallback((token: string) => {
+    const nextUrl = `/m/s/${encodeURIComponent(token)}`;
+    if (window.location.pathname !== nextUrl) {
+      window.history.pushState({}, '', nextUrl);
+    }
+    setSessionToken(token);
+  }, []);
+
+  const handleGoPortalHome = useCallback((openBooking?: boolean) => {
+    const nextUrl = openBooking ? '/my?new=1' : '/my';
+    window.history.pushState({}, '', nextUrl);
+    setSessionToken(null);
+  }, []);
+
+  if (sessionToken) {
+    return (
+      <MobileSessionApp
+        key={sessionToken}
+        sessionToken={sessionToken}
+        onSwitchOrderToken={handleOpenSessionToken}
+        onGoHome={handleGoPortalHome}
+      />
+    );
+  }
+
+  return <CustomerPortalHome onOpenSessionToken={handleOpenSessionToken} />;
 }

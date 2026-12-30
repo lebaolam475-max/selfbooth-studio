@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS studios (
   address TEXT NOT NULL DEFAULT '39 Phùng Hưng, Hoàn Kiếm, Hà Nội',
   phone TEXT NOT NULL DEFAULT '0342 216 669',
   open_hours TEXT NOT NULL DEFAULT '09:00 - 22:00',
-  album_expiry_days INTEGER NOT NULL DEFAULT 7,
+  album_expiry_days INTEGER NOT NULL DEFAULT 5,
   edit_session_minutes INTEGER NOT NULL DEFAULT 60,
   staff_pin TEXT NOT NULL DEFAULT '123456',
   owner_password_hash TEXT,
@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS staff_members (
   pin_updated_at TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id TEXT PRIMARY KEY,
+  phone TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  last_login_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS shifts (
@@ -220,6 +229,7 @@ CREATE TABLE IF NOT EXISTS orders (
   transfer_code TEXT UNIQUE,                            -- Nội dung chuyển khoản ngắn duy nhất (VD: SB8429)
   qr_expires_at TEXT,                                   -- Thời điểm hết hạn mã VietQR (mặc định +15 phút)
   paid_at TEXT,                                         -- Thời điểm thu tiền thực tế (ISO +07:00 Asia/Ho_Chi_Minh)
+  expires_at TEXT,                                      -- Thời điểm hết hạn lưu trữ Album (mặc định paid_at + 5 ngày)
   approved_by TEXT,                                     -- Tên/vai trò người duyệt hoặc WEBHOOK_AUTO
   payment_reference TEXT,                               -- Mã giao dịch ngân hàng / ghi chú đối soát
   provider_tx_id TEXT UNIQUE,                           -- ID giao dịch chống trùng lặp cho Webhook
@@ -379,3 +389,5 @@ CREATE INDEX IF NOT EXISTS idx_shifts_started_at ON shifts(started_at);
 CREATE INDEX IF NOT EXISTS idx_shifts_staff_id ON shifts(staff_id);
 CREATE INDEX IF NOT EXISTS idx_print_jobs_status ON print_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_voucher_usages_voucher ON voucher_usages(voucher_id);
+CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);

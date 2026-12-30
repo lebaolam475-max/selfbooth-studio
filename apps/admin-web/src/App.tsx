@@ -27,6 +27,7 @@ import { PosOrderModal } from './components/PosOrderModal';
 import { PendingQrModal } from './components/PendingQrModal';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
 import { EditQrBackupModal } from './components/EditQrBackupModal';
+import { CounterQrModal } from './components/CounterQrModal';
 import { PrintQueueDrawer } from './components/PrintQueueDrawer';
 import { DeleteOrderModal } from './components/DeleteOrderModal';
 import { ArchivePrintedModal } from './components/ArchivePrintedModal';
@@ -71,6 +72,7 @@ export default function App() {
   const [posOpen, setPosOpen] = useState(false);
   const [pendingQrOpen, setPendingQrOpen] = useState(false);
   const [printDrawerOpen, setPrintDrawerOpen] = useState(false);
+  const [counterQrOpen, setCounterQrOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [deleteTargetOrder, setDeleteTargetOrder] = useState<Order | null>(null);
   const [archivePrintedOrders, setArchivePrintedOrders] = useState<Order[] | null>(null);
@@ -605,6 +607,7 @@ export default function App() {
         nowMs={nowMs}
         pendingPrintCount={pendingPrintCount}
         onOpenPrintQueue={() => setPrintDrawerOpen(true)}
+        onOpenCounterQr={() => setCounterQrOpen(true)}
       />
 
       <main className="flex-1 w-full max-w-none px-4 lg:px-6 py-5">
@@ -760,6 +763,14 @@ export default function App() {
         order={editQrOrder}
         publicBaseUrl={network?.public_base_url}
         onClose={() => setEditQrOrder(null)}
+        onNotify={showToast}
+      />
+
+      <CounterQrModal
+        open={counterQrOpen}
+        studio={studio}
+        network={network}
+        onClose={() => setCounterQrOpen(false)}
         onNotify={showToast}
       />
 

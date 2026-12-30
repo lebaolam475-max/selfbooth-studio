@@ -51,6 +51,12 @@ import {
 } from '../services/shift.service.js';
 import { sendShiftCloseTelegramReport } from '../services/telegram.service.js';
 import { nowVnIso } from '../services/time.service.js';
+import {
+  computeOrderExpiresAt,
+  getAlbumExpiryDays,
+  normalizeVnPhone,
+  upsertCustomer,
+} from '../services/customer-auth.service.js';
 import { getEnrichedRooms } from './rooms.routes.js';
 
 const CARD_TINTS = ['#FFF8E7', '#FFE4EC', '#E0F2FE', '#F3E8FF', '#E6FBF0'];
@@ -159,11 +165,11 @@ function getStaffIssuedOrdersInShift(db: DatabaseSync, shiftId: string | null) {
 }
 
 function getStaffPendingQrOrders(db: DatabaseSync) {
-  const rows = db
+    const rows = db
     .prepare(
       `SELECT id, order_code, customer_name, customer_phone,
               package_name_snapshot, people_count, final_amount, total_amount,
-              transfer_code, qr_expires_at, created_at
+              payment_method, transfer_code, qr_expires_at, created_at
        FROM orders
        WHERE payment_status = 'PENDING_PAYMENT'
          AND deleted_at IS NULL
@@ -184,6 +190,7 @@ function getStaffPendingQrOrders(db: DatabaseSync) {
       package_name_snapshot: row.package_name_snapshot,
       people_count: Number(row.people_count ?? 2),
       final_amount: amount,
+      payment_method: String(row.payment_method || 'VIETQR'),
       transfer_code: transferCode,
       qr_expires_at: row.qr_expires_at ?? null,
       created_at: row.created_at,
@@ -506,7 +513,11 @@ export function createStaffRouter(db: DatabaseSync): Router {
     const finalAmount = pricing.total_amount;
 
     const customerName = d.customer_name.trim() || 'Khách vãng lai';
-    const customerPhone = d.customer_phone.trim() || '---';
+    const normalizedPhone = normalizeVnPhone(d.customer_phone);
+    const customerPhone = normalizedPhone ?? (d.customer_phone.trim() || '---');
+    if (normalizedPhone) {
+      upsertCustomer(db, normalizedPhone, customerName);
+    }
 
     const pinCode = isVietQr ? null : generateUniquePin(db);
     const pinStatus = isVietQr ? 'LOCKED_UNPAID' : 'UNUSED';
@@ -517,6 +528,7 @@ export function createStaffRouter(db: DatabaseSync): Router {
       ? new Date(Date.now() + bankCfg.qr_expiry_minutes * 60 * 1000).toISOString()
       : null;
     const paidAt = isVietQr ? null : nowVnIso();
+    const expiresAt = paidAt ? computeOrderExpiresAt(paidAt, getAlbumExpiryDays(db)) : null;
     const approvedBy = isVietQr ? null : `${actorName} (Tiền mặt)`;
 
     db.prepare(
@@ -527,7 +539,7 @@ export function createStaffRouter(db: DatabaseSync): Router {
         duration_minutes, max_shots, included_prints,
         people_count, extra_people_fee, extra_prints_count, extra_prints_fee,
         subtotal, voucher_id, voucher_code, discount_amount, total_amount, final_amount,
-        payment_method, payment_status, transfer_code, qr_expires_at, paid_at, approved_by,
+        payment_method, payment_status, transfer_code, qr_expires_at, paid_at, expires_at, approved_by,
         booking_type, scheduled_at, queue_number, status, started_at, ends_at, card_tint, notes,
         shift_id, staff_id
       ) VALUES (
@@ -537,7 +549,7 @@ export function createStaffRouter(db: DatabaseSync): Router {
         ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?,
         'walkin', NULL, ?, ?, NULL, NULL, ?, ?,
         ?, ?
       )`
@@ -571,6 +583,7 @@ export function createStaffRouter(db: DatabaseSync): Router {
       transferCode,
       qrExpiresAt,
       paidAt,
+      expiresAt,
       approvedBy,
       queueNumber,
       orderStatus,

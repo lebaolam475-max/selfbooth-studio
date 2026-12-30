@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_STUDIO_ID } from '../db/seed.js';
 import { generateUniquePin } from './pin.service.js';
+import { computeOrderExpiresAt, getAlbumExpiryDays } from './customer-auth.service.js';
 import { getVnDateString, nowVnIso, toVnDateKey } from './time.service.js';
 
 export interface StudioBankConfig {
@@ -240,6 +241,7 @@ export function approveOrderPayment(
 
     const pinCode = generateUniquePin(db);
     const paidAt = nowVnIso();
+    const expiresAt = computeOrderExpiresAt(paidAt, getAlbumExpiryDays(db));
     const method = opts.paymentMethod ?? (String(existing.payment_method || 'VIETQR').toUpperCase() === 'CASH' ? 'CASH' : 'VIETQR');
     const approvedBy = opts.approvedBy.trim() || 'Thu ngân quầy';
     const paymentRef = opts.paymentReference?.trim() || null;
@@ -257,6 +259,7 @@ export function approveOrderPayment(
              bound_room_id = NULL,
              locked_room_id = NULL,
              paid_at = ?,
+             expires_at = ?,
              approved_by = ?,
              payment_method = ?,
              payment_reference = COALESCE(?, payment_reference),
@@ -266,7 +269,7 @@ export function approveOrderPayment(
              updated_at = datetime('now', 'localtime')
          WHERE id = ? AND payment_status = 'PENDING_PAYMENT'`
       )
-      .run(pinCode, paidAt, approvedBy, method, paymentRef, providerTxId, shiftId, staffId, orderId);
+      .run(pinCode, paidAt, expiresAt, approvedBy, method, paymentRef, providerTxId, shiftId, staffId, orderId);
 
     if (upd.changes !== 1) {
       db.exec('ROLLBACK');

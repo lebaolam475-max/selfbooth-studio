@@ -24,7 +24,7 @@ function getAlbumExpiryMeta(db: DatabaseSync, orderCreatedAt: string) {
   const studio = db
     .prepare('SELECT album_expiry_days FROM studios WHERE id = ?')
     .get(DEFAULT_STUDIO_ID) as { album_expiry_days: number } | undefined;
-  const days = studio?.album_expiry_days ?? 7;
+  const days = studio?.album_expiry_days ?? 5;
   const createdMs = Date.parse(orderCreatedAt.replace(' ', 'T')) || Date.now();
   const expiresMs = createdMs + days * 24 * 60 * 60 * 1000;
   const remainingDays = Math.max(0, Math.ceil((expiresMs - Date.now()) / (24 * 60 * 60 * 1000)));

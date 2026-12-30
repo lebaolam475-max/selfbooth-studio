@@ -1,4 +1,4 @@
-import { Bell, Camera, CheckCircle2, Cloud, ExternalLink, LogOut, Zap } from 'lucide-react';
+import { Bell, Camera, CheckCircle2, Cloud, ExternalLink, LogOut, QrCode, Zap } from 'lucide-react';
 import type { AuthUser, Room, Studio } from '@selfbooth/shared';
 import { formatCountdown } from '../lib/format';
 
@@ -14,6 +14,7 @@ interface TopBarProps {
   nowMs: number;
   pendingPrintCount: number;
   onOpenPrintQueue: () => void;
+  onOpenCounterQr: () => void;
 }
 
 const TABS: Array<{ id: AdminTab; label: string }> = [
@@ -36,6 +37,7 @@ export function TopBar({
   nowMs,
   pendingPrintCount,
   onOpenPrintQueue,
+  onOpenCounterQr,
 }: TopBarProps) {
   const displayName = ownerUser?.name || 'Chủ Studio';
   const initials = displayName
@@ -133,6 +135,16 @@ export function TopBar({
               Chủ studio: {displayName}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenCounterQr}
+            title="Tải mã QR quầy (/my) in đặt tại quầy lễ tân"
+            className="neo-pill bg-[#E0F2FE] hover:bg-[#BAE6FD] px-3 py-1.5 text-xs font-black flex items-center gap-1.5 shadow-[2px_2px_0_#18181B] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>Tải mã QR quầy (/my)</span>
+          </button>
 
           <button
             type="button"

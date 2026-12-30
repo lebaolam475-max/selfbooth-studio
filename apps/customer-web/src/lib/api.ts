@@ -2,7 +2,10 @@ import type {
   AlbumEngagement,
   AlbumMessage,
   ColorPreset,
+  CustomerAuthMeResponse,
   CustomerOrderDetail,
+  CustomerOrderSummary,
+  CustomerProfile,
   CustomerUploadedPhoto,
   Frame,
   MobileFilmLutItem,
@@ -18,12 +21,55 @@ import type {
 } from '@selfbooth/shared';
 
 const API_BASE = '/api';
+const CUSTOMER_TOKEN_KEY = 'sb_customer_token';
+
+export function getStoredCustomerToken(): string | null {
+  try {
+    return localStorage.getItem(CUSTOMER_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredCustomerToken(token: string | null | undefined): void {
+  try {
+    if (token && token.trim()) {
+      localStorage.setItem(CUSTOMER_TOKEN_KEY, token.trim());
+    } else {
+      localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function normalizeVnPhoneClient(raw: string): string | null {
+  let cleaned = raw.trim().replace(/[\s.\-()]+/g, '');
+  if (!cleaned) return null;
+  if (cleaned.startsWith('+84')) {
+    cleaned = `0${cleaned.slice(3)}`;
+  } else if (cleaned.startsWith('0084')) {
+    cleaned = `0${cleaned.slice(4)}`;
+  } else if (cleaned.startsWith('84') && cleaned.length === 11) {
+    cleaned = `0${cleaned.slice(2)}`;
+  }
+  return /^0\d{9}$/.test(cleaned) ? cleaned : null;
+}
+
+export function formatVnPhoneClient(phone: string | null | undefined): string {
+  const n = normalizeVnPhoneClient(String(phone ?? ''));
+  if (!n) return String(phone ?? '').trim();
+  return `${n.slice(0, 4)} ${n.slice(4, 7)} ${n.slice(7)}`;
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const customerToken = getStoredCustomerToken();
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(customerToken ? { 'X-Customer-Token': customerToken } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -46,14 +92,38 @@ export interface CustomerBootstrap {
 export const customerApi = {
   bootstrap: () => req<CustomerBootstrap>('/customer/bootstrap'),
 
+  authMe: () => req<CustomerAuthMeResponse>('/customer/auth/me'),
+
+  logout: async () => {
+    setStoredCustomerToken(null);
+    return req<{ ok: boolean }>('/customer/auth/logout', { method: 'POST' });
+  },
+
+  loginOrder: async (phone: string, code: string) => {
+    const res = await req<{
+      ok: boolean;
+      customer: CustomerProfile;
+      customer_token: string;
+      detail: CustomerOrderDetail;
+      orders: CustomerOrderSummary[];
+    }>('/customer/auth/login-order', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code }),
+    });
+    if (res.customer_token) {
+      setStoredCustomerToken(res.customer_token);
+    }
+    return res;
+  },
+
   validateVoucher: (code: string, subtotal: number) =>
     req<{ valid: boolean; discount_amount: number; final_amount: number; voucher: { code: string } }>(
       '/vouchers/validate',
       { method: 'POST', body: JSON.stringify({ code, subtotal }) }
     ),
 
-  createOrder: (payload: {
-    customer_name: string;
+  createOrder: async (payload: {
+    customer_name?: string;
     customer_phone: string;
     room_id: string | null;
     booking_type: 'queue' | 'scheduled';
@@ -62,7 +132,38 @@ export const customerApi = {
     people_count: number;
     voucher_code?: string | null;
     payment_method: 'VIETQR' | 'CASH';
-  }) => req<CustomerOrderDetail>('/customer/orders', { method: 'POST', body: JSON.stringify(payload) }),
+  }) => {
+    const res = await req<
+      CustomerOrderDetail & {
+        customer?: CustomerProfile | null;
+        customer_token?: string | null;
+        orders?: CustomerOrderSummary[];
+      }
+    >('/customer/orders', { method: 'POST', body: JSON.stringify(payload) });
+    if (res.customer_token) {
+      setStoredCustomerToken(res.customer_token);
+    }
+    return res;
+  },
+
+  upgradeOrder: (
+    orderId: string,
+    payload: {
+      package_id?: string;
+      people_count?: number;
+      extra_prints_count?: number;
+      session_token?: string;
+    }
+  ) =>
+    req<{
+      ok: boolean;
+      mode: 'updated_pending' | 'created_addon';
+      diff_amount?: number;
+      detail: CustomerOrderDetail;
+    }>(`/customer/orders/${encodeURIComponent(orderId)}/upgrade`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getOrder: (id: string) => req<CustomerOrderDetail>(`/customer/orders/${id}`),
 
@@ -103,6 +204,23 @@ export const customerApi = {
 export const mobileSessionApi = {
   getSession: (token: string) =>
     req<MobileSessionResponse>(`/mobile/session/${encodeURIComponent(token)}`),
+
+  bindPhone: async (token: string, phone: string, customerName?: string) => {
+    const res = await req<{
+      ok: boolean;
+      customer: CustomerProfile;
+      customer_token: string;
+      customer_orders: CustomerOrderSummary[];
+      session: MobileSessionResponse;
+    }>(`/mobile/session/${encodeURIComponent(token)}/bind-phone`, {
+      method: 'POST',
+      body: JSON.stringify({ phone, customer_name: customerName }),
+    });
+    if (res.customer_token) {
+      setStoredCustomerToken(res.customer_token);
+    }
+    return res;
+  },
 
   getLuts: (token: string) =>
     req<{ luts: MobileFilmLutItem[] }>(`/mobile/session/${encodeURIComponent(token)}/luts`),

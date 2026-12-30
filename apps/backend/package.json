@@ -9,7 +9,7 @@
     "build": "tsc --noEmit",
     "seed": "tsx src/db/seed.ts",
     "reset:orders": "tsx src/db/reset-orders.ts",
-    "test": "node --import tsx --test src/tests/api.test.ts src/tests/auth-rbac.test.ts"
+    "test": "node --import tsx --test src/tests/api.test.ts src/tests/auth-rbac.test.ts src/tests/customer-phone-auth.test.ts"
   },
   "dependencies": {
     "@selfbooth/shared": "*",

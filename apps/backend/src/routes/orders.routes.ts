@@ -28,6 +28,12 @@ import {
 } from '../services/payment.service.js';
 import { nowVnIso } from '../services/time.service.js';
 import {
+  computeOrderExpiresAt,
+  getAlbumExpiryDays,
+  normalizeVnPhone,
+  upsertCustomer,
+} from '../services/customer-auth.service.js';
+import {
   executePrintJob,
   printOrderReceipt,
   triggerAutoPrintReceipt,
@@ -470,10 +476,15 @@ export function createOrdersRouter(db: DatabaseSync): Router {
       ? new Date(Date.now() + bankCfg.qr_expiry_minutes * 60 * 1000).toISOString()
       : null;
     const paidAt = isVietQr ? null : nowVnIso();
+    const expiresAt = paidAt ? computeOrderExpiresAt(paidAt, getAlbumExpiryDays(db)) : null;
     const actorName = (req as AuthenticatedRequest).auth?.name || 'Chủ Studio';
     const approvedBy = isVietQr ? null : d.approved_by?.trim() || `${actorName} (Tiền mặt)`;
     const customerName = d.customer_name.trim() || 'Khách vãng lai';
-    const customerPhone = d.customer_phone.trim() || '---';
+    const normalizedPhone = normalizeVnPhone(d.customer_phone);
+    const customerPhone = normalizedPhone ?? (d.customer_phone.trim() || '---');
+    if (normalizedPhone) {
+      upsertCustomer(db, normalizedPhone, customerName);
+    }
 
     db.prepare(
       `INSERT INTO orders (
@@ -483,7 +494,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         duration_minutes, max_shots, included_prints,
         people_count, extra_people_fee, extra_prints_count, extra_prints_fee,
         subtotal, voucher_id, voucher_code, discount_amount, total_amount, final_amount,
-        payment_method, payment_status, transfer_code, qr_expires_at, paid_at, approved_by,
+        payment_method, payment_status, transfer_code, qr_expires_at, paid_at, expires_at, approved_by,
         booking_type, scheduled_at, queue_number, status, started_at, ends_at, card_tint, notes
       ) VALUES (
         ?, ?, ?, ?, ?, ?,
@@ -492,7 +503,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
         ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, NULL, NULL, ?, ?
       )`
     ).run(
@@ -525,6 +536,7 @@ export function createOrdersRouter(db: DatabaseSync): Router {
       transferCode,
       qrExpiresAt,
       paidAt,
+      expiresAt,
       approvedBy,
       d.booking_type,
       d.scheduled_at ?? null,

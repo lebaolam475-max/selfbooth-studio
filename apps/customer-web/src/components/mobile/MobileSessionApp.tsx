@@ -14,17 +14,21 @@ import type {
   MobileFilmMode,
   MobileSessionResponse,
   MobileSlotTransform,
+  Room,
 } from '@selfbooth/shared';
-import { mobileSessionApi } from '../../lib/api';
+import { customerApi, mobileSessionApi } from '../../lib/api';
 import { getCustomerSocket } from '../../lib/socket';
 import { AlbumMessagesModal } from './AlbumMessagesModal';
 import { AlbumSlideshowModal, type SlideshowItem } from './AlbumSlideshowModal';
+import { CustomerTopBar } from './CustomerTopBar';
 import {
   FestiveAlbumHeader,
   formatAlbumDateParts,
   renderAlbumTitle,
 } from './FestiveAlbumHeader';
 import { MobileDownloadDriveTab } from './MobileDownloadDriveTab';
+import { MobilePhoneGate } from './MobilePhoneGate';
+import { MobileQueueScreen } from './MobileQueueScreen';
 import { MobileUploadFramePrintTab } from './MobileUploadFramePrintTab';
 
 function isPrivateLanHost(hostname: string): boolean {
@@ -65,6 +69,8 @@ type MobileTab = 1 | 2;
 
 interface MobileSessionAppProps {
   sessionToken: string;
+  onSwitchOrderToken?: (sessionToken: string) => void;
+  onGoHome?: (openBooking?: boolean) => void;
 }
 
 function buildDefaultSlotTransforms(
@@ -94,8 +100,13 @@ function buildDefaultSlotTransforms(
   return next;
 }
 
-export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
+export function MobileSessionApp({
+  sessionToken,
+  onSwitchOrderToken,
+  onGoHome,
+}: MobileSessionAppProps) {
   const [session, setSession] = useState<MobileSessionResponse | null>(null);
+  const [liveRooms, setLiveRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -490,6 +501,15 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
       setLoadError('Đơn hàng này đã bị hủy tại quầy quản trị.');
     };
 
+    const onRoomsUpdated = (updatedRooms: Room[]) => {
+      if (Array.isArray(updatedRooms)) {
+        setLiveRooms(updatedRooms);
+      }
+      if (session?.order.status === 'waiting') {
+        void loadSession();
+      }
+    };
+
     socket.on('connect', joinOrderRoom);
     socket.on('photo:captured', onPhotoCaptured);
     socket.on('photo:updated', loadSession);
@@ -497,6 +517,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     socket.on('mobile:shooting-finished', onShootingFinished);
     socket.on('order:updated', onOrderUpdated);
     socket.on('order:terminated', onTerminated);
+    socket.on('rooms:updated', onRoomsUpdated);
 
     return () => {
       socket.off('connect', joinOrderRoom);
@@ -506,8 +527,9 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
       socket.off('mobile:shooting-finished', onShootingFinished);
       socket.off('order:updated', onOrderUpdated);
       socket.off('order:terminated', onTerminated);
+      socket.off('rooms:updated', onRoomsUpdated);
     };
-  }, [session?.order.id, loadSession, showToast]);
+  }, [session?.order.id, session?.order.status, loadSession, showToast]);
 
   const selectedFrame = useMemo(() => {
     if (!session) return null;
@@ -719,6 +741,37 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     );
   }
 
+  async function handleBindPhone(phone: string) {
+    const res = await mobileSessionApi.bindPhone(sessionToken, phone);
+    hydrateFromSession(res.session);
+    showToast(`✓ Đã đăng nhập SĐT ${res.customer.formatted_phone} (lưu 5 ngày)!`);
+  }
+
+  async function handleCustomerLogout() {
+    await customerApi.logout().catch(() => {});
+    if (onGoHome) {
+      onGoHome(false);
+    } else {
+      window.location.href = '/my';
+    }
+  }
+
+  function handleNavigateOrder(nextToken: string) {
+    if (onSwitchOrderToken) {
+      onSwitchOrderToken(nextToken);
+    } else {
+      window.location.href = `/m/s/${encodeURIComponent(nextToken)}`;
+    }
+  }
+
+  function handleNavigateHome(openBooking?: boolean) {
+    if (onGoHome) {
+      onGoHome(openBooking);
+    } else {
+      window.location.href = openBooking ? '/my?new=1' : '/my';
+    }
+  }
+
   const {
     order,
     mobile_phase,
@@ -727,8 +780,16 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     mobile_session_expires_at,
     photos,
     drive_sync,
+    album,
   } = session;
-  const isPrinted = mobile_phase === 'printed';
+
+  // Case 1: Phone Login Gate on QR scan (/m/s/:sessionToken) when order has no phone or device is not logged in
+  if (session.needs_phone_login && !mobile_expired) {
+    return <MobilePhoneGate session={session} onBindPhone={handleBindPhone} />;
+  }
+
+  const isQueueOrPaymentScreen =
+    order.payment_status === 'PENDING_PAYMENT' || order.status === 'waiting';
   const isShooting = mobile_phase === 'shooting';
 
   const effectiveExpiresAt = edit_token_expires_at || mobile_session_expires_at;
@@ -747,7 +808,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
   return (
     <div className="min-h-dvh flex justify-center bg-[#F6F1E7]">
       {/* Persistent background audio element (stays mounted across Tab 1, Tab 2 & Slideshow) */}
-      {activeTrackUrl && (
+      {activeTrackUrl && !isQueueOrPaymentScreen && (
         <audio
           ref={audioRef}
           src={activeTrackUrl}
@@ -760,160 +821,209 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
       )}
 
       <div className="mobile-shell w-full max-w-[480px] border-x-0 sm:border-x-2 border-[#18181B] shadow-xl flex flex-col">
-        {/* Festive Album Cover Banner + Quick Action Bar */}
-        <FestiveAlbumHeader
-          studioName={session.studio.name}
-          brandShort={session.studio.brand_short}
-          orderCode={order.order_code}
-          customerName={order.customer_name}
-          roomName={order.room_name ?? 'Phòng chụp'}
-          capturedAt={order.created_at}
-          mobilePhase={mobile_phase}
-          editMinsLeft={editMinsLeft}
-          photoCount={photos.length}
-          slideCount={slideshowItems.length}
-          zipUrl={mobileSessionApi.getZipDownloadUrl(order.id)}
-          albumTheme={albumTheme}
-          engagement={engagement}
-          isHearted={isHearted}
-          heartBusy={heartBusy}
-          isMusicPlaying={isMusicPlaying}
-          onToggleMusic={handleToggleMusic}
-          onToggleHeart={handleToggleHeart}
-          onOpenMessages={() => setMessagesOpen(true)}
-          onShare={handleShareAlbum}
-          onOpenSlideshow={() => setSlideshowOpen(true)}
-        />
-
-        {/* Sticky 2 Clear Tabs: 1. Tải ảnh & Drive | 2. Tải ảnh lên khung & In */}
-        {!isShooting && !mobile_expired && (
-          <header className="sticky top-0 z-30 bg-[#14132C]/95 backdrop-blur-md border-b border-white/15 px-3.5 py-2.5">
-            <nav
-              role="tablist"
-              aria-label="Quy trình nhận ảnh và gửi in"
-              className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#1F1D3D] border border-white/15"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 1}
-                onClick={() => setActiveTab(1)}
-                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                  activeTab === 1
-                    ? 'bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[#18181B] shadow-[0_0_12px_rgba(249,221,115,0.35)]'
-                    : 'text-indigo-100/85 hover:bg-white/10'
-                }`}
-              >
-                <Cloud className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">1. TẢI ẢNH &amp; DRIVE ({photos.length})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 2}
-                onClick={() => setActiveTab(2)}
-                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                  activeTab === 2
-                    ? 'bg-gradient-to-r from-[#FF9AA2] to-[#F472B6] text-[#18181B] shadow-[0_0_12px_rgba(255,154,162,0.35)]'
-                    : 'text-indigo-100/85 hover:bg-white/10'
-                }`}
-              >
-                <FrameIcon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">2. TẢI ẢNH LÊN KHUNG &amp; IN</span>
-              </button>
-            </nav>
-          </header>
+        {/* Logged-in Customer Phone Header (👤 0987 654 321 + Multi-order Quick Switcher) */}
+        {session.customer && (
+          <CustomerTopBar
+            brandShort={session.studio.brand_short}
+            customer={session.customer}
+            orders={session.customer_orders ?? []}
+            currentOrderId={order.id}
+            onSelectOrder={handleNavigateOrder}
+            onGoHome={handleNavigateHome}
+            onLogout={() => void handleCustomerLogout()}
+          />
         )}
 
-        {/* Main Content */}
-        <main className="flex-1">
-          {mobile_expired ? (
-            <div className="p-6 text-center space-y-3">
-              <div className="neo-card bg-[#FFF3BF] p-6 space-y-2">
-                <Clock className="w-10 h-10 mx-auto text-amber-700" />
-                <h2 className="text-base font-black">Phiên chỉnh ảnh đã hết hiệu lực</h2>
-                <p className="text-xs font-semibold text-zinc-700">
-                  Link tự động hết hạn sau khi rời phòng quá thời gian quy định. Vui lòng liên hệ nhân viên tại quầy để được hỗ trợ in ảnh hoặc lấy lại link Google Drive.
-                </p>
-              </div>
-            </div>
-          ) : isShooting ? (
-            <div className="p-6 text-center">
-              <div className="neo-card bg-[#FFF8E7] p-6 space-y-3">
-                <div className="w-12 h-12 mx-auto rounded-2xl bg-[#FFE066] border-2 border-[#18181B] flex items-center justify-center">
-                  <Camera className="w-6 h-6 text-[#18181B]" />
-                </div>
-                <h2 className="text-base font-black text-[#18181B]">Phòng chụp chưa kết thúc</h2>
-                <p className="text-xs font-semibold text-zinc-700 leading-relaxed">
-                  Phòng chụp chưa kết thúc — vui lòng bấm <strong>Kết thúc chụp</strong> trên màn hình Kiosk để nhận toàn bộ ảnh gốc &amp; link Google Drive.
-                </p>
-                <button
-                  type="button"
-                  onClick={loadSession}
-                  className="neo-btn bg-white px-4 py-2 text-xs inline-flex items-center gap-1.5"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> Kiểm tra lại
-                </button>
-              </div>
-            </div>
-          ) : photos.length === 0 && (session.customer_uploads ?? []).length === 0 ? (
-            <div className="p-6 text-center">
-              <div className="neo-card bg-white p-6 space-y-2">
-                <Camera className="w-10 h-10 mx-auto text-zinc-300" />
-                <div className="text-sm font-black">Phiên này chưa có ảnh nào được chụp</div>
-                <p className="text-xs text-zinc-500 font-semibold">
-                  Vui lòng liên hệ nhân viên quầy để kiểm tra lại phiên chụp {order.order_code}.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <>
-              {activeTab === 1 && (
-                <MobileDownloadDriveTab
-                  order={order}
-                  photos={photos}
-                  driveSync={drive_sync}
-                  selectedPhotoIds={selectedDownloadIds}
-                  onToggleSelectPhoto={handleToggleDownloadPhoto}
-                  onSelectAllPhotos={() => setSelectedDownloadIds(photos.map((p) => p.id))}
-                  onClearSelectedPhotos={() => setSelectedDownloadIds([])}
-                  onGoToFrameTab={() => setActiveTab(2)}
-                  onToast={showToast}
-                />
-              )}
+        {/* MÀN 1 — Chờ thanh toán VietQR/Tiền mặt & Hàng chờ Realtime + Mã PIN 6 số */}
+        {isQueueOrPaymentScreen && !mobile_expired ? (
+          <main className="flex-1">
+            <MobileQueueScreen
+              session={session}
+              liveRooms={liveRooms.length > 0 ? liveRooms : (session.rooms ?? [])}
+              onRefresh={() => void loadSession()}
+              onToast={showToast}
+              onOpenOrderToken={handleNavigateOrder}
+            />
+          </main>
+        ) : (
+          <>
+            {/* Festive Album Cover Banner + Quick Action Bar */}
+            <FestiveAlbumHeader
+              studioName={session.studio.name}
+              brandShort={session.studio.brand_short}
+              orderCode={order.order_code}
+              customerName={order.customer_name}
+              roomName={order.room_name ?? 'Phòng chụp'}
+              capturedAt={order.created_at}
+              mobilePhase={mobile_phase}
+              editMinsLeft={editMinsLeft}
+              photoCount={photos.length}
+              slideCount={slideshowItems.length}
+              zipUrl={mobileSessionApi.getZipDownloadUrl(order.id)}
+              albumTheme={albumTheme}
+              engagement={engagement}
+              isHearted={isHearted}
+              heartBusy={heartBusy}
+              isMusicPlaying={isMusicPlaying}
+              onToggleMusic={handleToggleMusic}
+              onToggleHeart={handleToggleHeart}
+              onOpenMessages={() => setMessagesOpen(true)}
+              onShare={handleShareAlbum}
+              onOpenSlideshow={() => setSlideshowOpen(true)}
+              onQuickSaveAll={() => {
+                setActiveTab(1);
+                setTimeout(() => {
+                  document
+                    .getElementById('album-gallery-section')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }}
+            />
 
-              {activeTab === 2 && (
-                <MobileUploadFramePrintTab
-                  sessionToken={sessionToken}
-                  session={session}
-                  selectedFrame={selectedFrame}
-                  slotTransforms={slotTransforms}
-                  printCopies={printCopies}
-                  filmMode={filmMode}
-                  frameLutId={frameLutId}
-                  frameLutIntensity={frameLutIntensity}
-                  uploading={uploading}
-                  uploadError={uploadError}
-                  submitting={submitting}
-                  submitError={submitError}
-                  lastRenderMeta={lastRenderMeta}
-                  onUploadEditedFiles={handleUploadEditedFiles}
-                  onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
-                  onSelectFrame={handleSelectFrame}
-                  onUpdateSlot={handleUpdateSlot}
-                  onChangeCopies={setPrintCopies}
-                  onChangeFilmMode={handleChangeFilmMode}
-                  onChangeFrameLut={(lutId) => {
-                    setFrameLutId(lutId);
-                    if (lutId && frameLutIntensity <= 0) setFrameLutIntensity(100);
-                  }}
-                  onChangeFrameLutIntensity={setFrameLutIntensity}
-                  onSubmitPrint={handleSubmitPrint}
-                />
+            {/* 5-Day Album Storage Countdown Banner */}
+            {album?.countdown_label && !mobile_expired && (
+              <div className="bg-[#FFE066] border-y-2 border-[#18181B] px-3.5 py-2 flex items-center justify-between gap-2 text-[#18181B]">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-black">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>{album.countdown_label}</span>
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-[#18181B] text-[10px] font-black shrink-0">
+                  {album.expiry_days} ngày
+                </span>
+              </div>
+            )}
+
+            {/* Sticky 2 Clear Tabs: 1. Tải ảnh & Drive | 2. Tải ảnh lên khung & In */}
+            {!isShooting && !mobile_expired && (
+              <header className="sticky top-[49px] z-30 bg-[#14132C]/95 backdrop-blur-md border-b border-white/15 px-3.5 py-2.5">
+                <nav
+                  role="tablist"
+                  aria-label="Quy trình nhận ảnh và gửi in"
+                  className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#1F1D3D] border border-white/15"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 1}
+                    onClick={() => setActiveTab(1)}
+                    className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                      activeTab === 1
+                        ? 'bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[#18181B] shadow-[0_0_12px_rgba(249,221,115,0.35)]'
+                        : 'text-indigo-100/85 hover:bg-white/10'
+                    }`}
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">1. TẢI ẢNH &amp; DRIVE ({photos.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 2}
+                    onClick={() => setActiveTab(2)}
+                    className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                      activeTab === 2
+                        ? 'bg-gradient-to-r from-[#FF9AA2] to-[#F472B6] text-[#18181B] shadow-[0_0_12px_rgba(255,154,162,0.35)]'
+                        : 'text-indigo-100/85 hover:bg-white/10'
+                    }`}
+                  >
+                    <FrameIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">2. TẢI ẢNH LÊN KHUNG &amp; IN</span>
+                  </button>
+                </nav>
+              </header>
+            )}
+
+            {/* Main Content */}
+            <main className="flex-1">
+              {mobile_expired ? (
+                <div className="p-6 text-center space-y-3">
+                  <div className="neo-card bg-[#FFF3BF] p-6 space-y-2">
+                    <Clock className="w-10 h-10 mx-auto text-amber-700" />
+                    <h2 className="text-base font-black">Album đã hết hạn lưu trữ 5 ngày</h2>
+                    <p className="text-xs font-semibold text-zinc-700">
+                      Link Album tự động hết hạn sau 5 ngày kể từ khi thanh toán. Vui lòng liên hệ nhân viên tại quầy để được hỗ trợ.
+                    </p>
+                  </div>
+                </div>
+              ) : isShooting ? (
+                <div className="p-6 text-center">
+                  <div className="neo-card bg-[#FFF8E7] p-6 space-y-3">
+                    <div className="w-12 h-12 mx-auto rounded-2xl bg-[#FFE066] border-2 border-[#18181B] flex items-center justify-center">
+                      <Camera className="w-6 h-6 text-[#18181B]" />
+                    </div>
+                    <h2 className="text-base font-black text-[#18181B]">Phòng chụp chưa kết thúc</h2>
+                    <p className="text-xs font-semibold text-zinc-700 leading-relaxed">
+                      Phòng chụp chưa kết thúc — vui lòng bấm <strong>Kết thúc chụp</strong> trên màn hình Kiosk để nhận toàn bộ ảnh gốc &amp; link Google Drive.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={loadSession}
+                      className="neo-btn bg-white px-4 py-2 text-xs inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Kiểm tra lại
+                    </button>
+                  </div>
+                </div>
+              ) : photos.length === 0 && (session.customer_uploads ?? []).length === 0 ? (
+                <div className="p-6 text-center">
+                  <div className="neo-card bg-white p-6 space-y-2">
+                    <Camera className="w-10 h-10 mx-auto text-zinc-300" />
+                    <div className="text-sm font-black">Phiên này chưa có ảnh nào được chụp</div>
+                    <p className="text-xs text-zinc-500 font-semibold">
+                      Vui lòng liên hệ nhân viên quầy để kiểm tra lại phiên chụp {order.order_code}.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {activeTab === 1 && (
+                    <MobileDownloadDriveTab
+                      order={order}
+                      photos={photos}
+                      driveSync={drive_sync}
+                      selectedPhotoIds={selectedDownloadIds}
+                      onToggleSelectPhoto={handleToggleDownloadPhoto}
+                      onSelectAllPhotos={() => setSelectedDownloadIds(photos.map((p) => p.id))}
+                      onClearSelectedPhotos={() => setSelectedDownloadIds([])}
+                      onGoToFrameTab={() => setActiveTab(2)}
+                      onToast={showToast}
+                    />
+                  )}
+
+                  {activeTab === 2 && (
+                    <MobileUploadFramePrintTab
+                      sessionToken={sessionToken}
+                      session={session}
+                      selectedFrame={selectedFrame}
+                      slotTransforms={slotTransforms}
+                      printCopies={printCopies}
+                      filmMode={filmMode}
+                      frameLutId={frameLutId}
+                      frameLutIntensity={frameLutIntensity}
+                      uploading={uploading}
+                      uploadError={uploadError}
+                      submitting={submitting}
+                      submitError={submitError}
+                      lastRenderMeta={lastRenderMeta}
+                      onUploadEditedFiles={handleUploadEditedFiles}
+                      onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
+                      onSelectFrame={handleSelectFrame}
+                      onUpdateSlot={handleUpdateSlot}
+                      onChangeCopies={setPrintCopies}
+                      onChangeFilmMode={handleChangeFilmMode}
+                      onChangeFrameLut={(lutId) => {
+                        setFrameLutId(lutId);
+                        if (lutId && frameLutIntensity <= 0) setFrameLutIntensity(100);
+                      }}
+                      onChangeFrameLutIntensity={setFrameLutIntensity}
+                      onSubmitPrint={handleSubmitPrint}
+                    />
+                  )}
+                </>
               )}
-            </>
-          )}
-        </main>
+            </main>
+          </>
+        )}
 
         {/* Full-screen Slideshow Modal */}
         <AlbumSlideshowModal

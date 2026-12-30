@@ -97,7 +97,7 @@ export function isOwnerSetupRequired(db: DatabaseSync): boolean {
   return !(row?.owner_password_hash && row.owner_password_hash.trim().length > 0);
 }
 
-function getSigningSecret(db: DatabaseSync): string {
+export function getSigningSecret(db: DatabaseSync): string {
   const envSecret = (process.env.AUTH_SECRET ?? '').trim();
   if (envSecret.length >= 16) return envSecret;
 

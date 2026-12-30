@@ -429,11 +429,35 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   if (!latestOrderCols.includes('album_heart_count')) {
     db.exec(`ALTER TABLE orders ADD COLUMN album_heart_count INTEGER NOT NULL DEFAULT 0;`);
   }
+  if (!latestOrderCols.includes('expires_at')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN expires_at TEXT;`);
+  }
   db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+    CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);
     CREATE INDEX IF NOT EXISTS idx_customer_uploads_order ON customer_uploads(order_id);
     CREATE INDEX IF NOT EXISTS idx_album_messages_order ON album_messages(order_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_album_tracks_studio ON album_tracks(studio_id, is_default DESC, created_at DESC);
   `);
+
+  // Default 5-day Album retention migration (upgrade legacy default 7 -> 5 and backfill orders.expires_at)
+  db.exec(`UPDATE studios SET album_expiry_days = 5 WHERE album_expiry_days = 7;`);
+  const ordersNeedingExpiry = db
+    .prepare(
+      `SELECT id, paid_at, created_at
+       FROM orders
+       WHERE expires_at IS NULL AND payment_status = 'PAID' AND deleted_at IS NULL`
+    )
+    .all() as Array<{ id: string; paid_at: string | null; created_at: string }>;
+  if (ordersNeedingExpiry.length > 0) {
+    const updExp = db.prepare(`UPDATE orders SET expires_at = ? WHERE id = ?`);
+    for (const row of ordersNeedingExpiry) {
+      const baseStr = row.paid_at || row.created_at.replace(' ', 'T');
+      const baseMs = Date.parse(baseStr);
+      const expIso = new Date((Number.isNaN(baseMs) ? Date.now() : baseMs) + 5 * 86400000).toISOString();
+      updExp.run(expIso, row.id);
+    }
+  }
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_orders_shift ON orders(shift_id);
     CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status);

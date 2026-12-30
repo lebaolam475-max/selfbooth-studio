@@ -42,6 +42,7 @@ interface FestiveAlbumHeaderProps {
   onOpenMessages: () => void;
   onShare: () => void;
   onOpenSlideshow: () => void;
+  onQuickSaveAll?: () => void;
 }
 
 const THEME_GRADIENTS: Record<AlbumThemePreset, string> = {
@@ -103,6 +104,7 @@ export function FestiveAlbumHeader({
   onOpenMessages,
   onShare,
   onOpenSlideshow,
+  onQuickSaveAll,
 }: FestiveAlbumHeaderProps) {
   const { ddmm, full } = formatAlbumDateParts(capturedAt);
   const displayTitle = renderAlbumTitle(albumTheme.album_title_template, ddmm, studioName);
@@ -324,17 +326,31 @@ export function FestiveAlbumHeader({
           )}
 
           {photoCount > 0 && (
-            <a
-              href={zipUrl}
-              download
-              className="relative inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[11px] font-black text-[#18181B] no-underline shadow-[0_2px_10px_rgba(244,208,88,0.3)] hover:brightness-105"
-            >
-              <Download className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>Tải tất cả (.ZIP)</span>
-              <span className="absolute -top-2 -right-1.5 px-1.5 py-0.2 rounded-full bg-[#18181B] text-[#F9DD73] border border-[#F9DD73]/70 text-[9px] font-black leading-tight shadow">
-                ({photoCount})
-              </span>
-            </a>
+            onQuickSaveAll ? (
+              <button
+                type="button"
+                onClick={onQuickSaveAll}
+                className="relative inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[11px] font-black text-[#18181B] shadow-[0_2px_10px_rgba(244,208,88,0.3)] hover:brightness-105 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Lưu ảnh</span>
+                <span className="absolute -top-2 -right-1.5 px-1.5 py-0.2 rounded-full bg-[#18181B] text-[#F9DD73] border border-[#F9DD73]/70 text-[9px] font-black leading-tight shadow">
+                  ({photoCount})
+                </span>
+              </button>
+            ) : (
+              <a
+                href={zipUrl}
+                download
+                className="relative inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[11px] font-black text-[#18181B] no-underline shadow-[0_2px_10px_rgba(244,208,88,0.3)] hover:brightness-105"
+              >
+                <Download className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Lưu ảnh</span>
+                <span className="absolute -top-2 -right-1.5 px-1.5 py-0.2 rounded-full bg-[#18181B] text-[#F9DD73] border border-[#F9DD73]/70 text-[9px] font-black leading-tight shadow">
+                  ({photoCount})
+                </span>
+              </a>
+            )
           )}
 
           {albumTheme.album_enable_slideshow && slideCount > 0 && (
