@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cream: #FFFDF9;
+  --ink: #18181B;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  background-color: #F6F1E7;
+  color: var(--ink);
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mobile-shell {
+  background-color: var(--bg-cream);
+  min-height: 100dvh;
+}
+
+.neo-card {
+  border: 2px solid #18181B;
+  border-radius: 16px;
+  box-shadow: 3px 3px 0px #18181B;
+}
+
+.neo-card-sm {
+  border: 2px solid #18181B;
+  border-radius: 12px;
+  box-shadow: 2px 2px 0px #18181B;
+}
+
+.neo-btn {
+  border: 2px solid #18181B;
+  border-radius: 12px;
+  box-shadow: 2px 2px 0px #18181B;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.neo-btn:active:not(:disabled) {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 1px 1px 0px #18181B;
+}
+
+.neo-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.neo-input {
+  border: 2px solid #18181B;
+  border-radius: 12px;
+  background: #FFFFFF;
+  outline: none;
+}
+
+.neo-input:focus {
+  box-shadow: 3px 3px 0px #FFE066;
+}

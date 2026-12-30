@@ -1,0 +1,26 @@
+{
+  "name": "selfbooth-studio-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Selfbooth Studio Automated System (2 Rooms - Canon EOS R50)",
+  "workspaces": [
+    "packages/shared",
+    "apps/backend",
+    "apps/admin-web",
+    "apps/customer-web",
+    "apps/booth-desktop"
+  ],
+  "scripts": {
+    "start": "npm run start --workspace=@selfbooth/backend",
+    "start:server": "npm run start --workspace=@selfbooth/backend",
+    "dev:backend": "npm run dev --workspace=@selfbooth/backend",
+    "dev:admin": "npm run dev --workspace=@selfbooth/admin-web",
+    "dev:customer": "npm run dev --workspace=@selfbooth/customer-web",
+    "dev:booth": "npm run dev --workspace=@selfbooth/booth-desktop",
+    "build": "npm run build --workspace=@selfbooth/backend && npm run build --workspace=@selfbooth/admin-web && npm run build --workspace=@selfbooth/customer-web && npm run build --workspace=@selfbooth/booth-desktop",
+    "test:backend": "npm test --workspace=@selfbooth/backend",
+    "seed": "npm run seed --workspace=@selfbooth/backend",
+    "reset:orders": "npm run reset:orders --workspace=@selfbooth/backend",
+    "package:room-client": "node scripts/package-room-client.mjs"
+  }
+}

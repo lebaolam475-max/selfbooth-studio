@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Build outputs & TypeScript caches
+dist/
+build/
+.next/
+dist-room-client/
+*.tsbuildinfo
+
+# Environment & machine-specific secrets (keep example templates)
+.env
+.env.local
+.env.*
+!.env.example
+!.env.*.example
+
+# Databases (SQLite / local studio data)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+data/
+
+# Logs & runtime files
+logs/
+*.log
+*.pid
+
+# Shop uploads, customer photos, frames, renders, and LUTs
+uploads/
+storage/
+*.cube
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
