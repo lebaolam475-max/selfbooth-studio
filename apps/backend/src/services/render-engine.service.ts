@@ -249,15 +249,24 @@ export async function renderNonDestructivePrint(
 
   const globalSliders = clampSliders(options.editConfig.sliders);
 
-  // Lookup preset LUT paths from DB
-  const presetStmt = db.prepare('SELECT cube_file_url FROM color_presets WHERE id = ? OR slug = ?');
-  const getLutForPresetId = (presetId?: string) => {
+  // Lookup preset LUT paths from DB (ignore soft-deleted LUTs -> safe fallback to original)
+  const presetStmt = db.prepare(
+    'SELECT cube_file_url FROM color_presets WHERE (id = ? OR slug = ?) AND deleted_at IS NULL'
+  );
+  const getLutForPresetId = (presetId?: string | null) => {
     if (!presetId || presetId === 'lut_original' || presetId === 'original') return null;
     const row = presetStmt.get(presetId, presetId) as { cube_file_url: string } | undefined;
     return getCachedLut(row?.cube_file_url);
   };
 
+  const clampIntensity = (val: unknown, fallback = 100): number => {
+    const n = Number(val ?? fallback);
+    if (Number.isNaN(n)) return fallback;
+    return Math.max(0, Math.min(100, n));
+  };
+
   const globalLut = getLutForPresetId(options.editConfig.preset_id);
+  const globalLutIntensity = clampIntensity(options.editConfig.lut_intensity, 100);
   const photoStmt = db.prepare('SELECT file_url FROM photos WHERE id = ?');
   const customerUploadStmt = db.prepare('SELECT disk_path FROM customer_uploads WHERE id = ?');
 
@@ -296,6 +305,11 @@ export async function renderNonDestructivePrint(
       : slotEdit.preset_id
         ? getLutForPresetId(slotEdit.preset_id)
         : globalLut;
+    const effectiveLutIntensity = options.editConfig.apply_to_all
+      ? globalLutIntensity
+      : slotEdit.lut_intensity !== undefined
+        ? clampIntensity(slotEdit.lut_intensity, 100)
+        : globalLutIntensity;
     const effectiveSliders = options.editConfig.apply_to_all
       ? globalSliders
       : slotEdit.sliders
@@ -343,9 +357,9 @@ export async function renderNonDestructivePrint(
       .raw()
       .toBuffer({ resolveWithObject: true });
 
-    // 2. Apply exact .cube 3D LUT + print-safe sliders + selective skin smooth on full-res pixels!
-    if (effectiveLut) {
-      applyCubeLutToRgba(rawRgba, effectiveLut);
+    // 2. Apply exact .cube 3D LUT (with intensity) + print-safe sliders + selective skin smooth on full-res pixels!
+    if (effectiveLut && effectiveLutIntensity > 0) {
+      applyCubeLutToRgba(rawRgba, effectiveLut, effectiveLutIntensity / 100);
     }
     applySafeSlidersToRgba(rawRgba, effectiveSliders);
     const finalRgba = await applySkinSmoothToRgba(

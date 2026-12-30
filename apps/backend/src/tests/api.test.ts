@@ -2277,3 +2277,150 @@ test('Mobile QR upload-edited saves to Storage/Orders/{PIN}/CustomerUploaded, re
     }
   }
 });
+
+test('Mobile QR Studio Film 3D LUTs: public list, real .cube preview, 300 DPI intensity render & safe deleted-LUT fallback', async () => {
+  const srv = await startTestServer();
+  try {
+    const createRes = await fetch(`${srv.baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customer_name: 'Khách Test Film LUT',
+        customer_phone: '0909888777',
+        package_id: 'pkg_basic',
+        people_count: 1,
+        payment_method: 'CASH',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { order } = await createRes.json();
+
+    const orderId = order.id;
+    const pin = order.pin_code;
+
+    await fetch(`${srv.baseUrl}/api/rooms/room_1/force-unlock`, { method: 'POST' });
+    const startRes = await fetch(`${srv.baseUrl}/api/kiosk/start-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin_code: pin, room_id: 'room_1' }),
+    });
+    assert.equal(startRes.status, 200);
+
+    const capRes = await fetch(`${srv.baseUrl}/api/photos/simulate-capture`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_id: orderId }),
+    });
+    assert.equal(capRes.status, 201);
+
+    const finishRes = await fetch(`${srv.baseUrl}/api/kiosk/finish-shooting`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_id: orderId, room_id: 'room_1' }),
+    });
+    assert.equal(finishRes.status, 200);
+    const finished = await finishRes.json();
+    const editToken = String(finished.edit_token);
+
+    // 1. Public LUT list starts with fixed "Gốc" (id: null, is_default: true) + enabled studio LUTs
+    const lutsRes = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}/luts`);
+    assert.equal(lutsRes.status, 200);
+    const lutsJson = await lutsRes.json();
+    assert.ok(Array.isArray(lutsJson.luts) && lutsJson.luts.length >= 2);
+    assert.equal(lutsJson.luts[0].id, null);
+    assert.equal(lutsJson.luts[0].name, 'Gốc');
+    assert.equal(lutsJson.luts[0].is_default, true);
+
+    const bwLut = lutsJson.luts.find((l: { id: string | null }) => l.id === 'lut_classic_bw') ?? lutsJson.luts[1];
+    assert.ok(bwLut?.id);
+
+    // 2. Public LUT thumbnail works
+    const thumbRes = await fetch(`${srv.baseUrl}${bwLut.thumbnail_url}`);
+    assert.equal(thumbRes.status, 200);
+    assert.equal(thumbRes.headers.get('content-type'), 'image/jpeg');
+
+    // 3. Real .cube photo-preview endpoint returns valid JPEG and alters image vs original
+    const sessionRes = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}`).then((r) => r.json());
+    const photo = sessionRes.photos[0];
+    const frame = sessionRes.frames[0];
+    assert.ok(Array.isArray(sessionRes.luts) && sessionRes.luts[0].id === null);
+
+    const origPrev = await fetch(
+      `${srv.baseUrl}/api/mobile/session/${editToken}/photo-preview?photoId=${encodeURIComponent(photo.id)}&lutId=lut_original&intensity=100`
+    );
+    assert.equal(origPrev.status, 200);
+    const origBuf = Buffer.from(await origPrev.arrayBuffer());
+
+    const lutPrev = await fetch(
+      `${srv.baseUrl}/api/mobile/session/${editToken}/photo-preview?photoId=${encodeURIComponent(photo.id)}&lutId=${encodeURIComponent(bwLut.id)}&intensity=85`
+    );
+    assert.equal(lutPrev.status, 200);
+    const lutBuf = Buffer.from(await lutPrev.arrayBuffer());
+    assert.notDeepEqual(origBuf, lutBuf);
+
+    // 4. Submit print with film_mode='all', frame_lut_id, frame_lut_intensity=80 -> 300 DPI + saved_edit preserved
+    const slotTransforms = frame.slots.map((s: { id: string }) => ({
+      slot_id: s.id,
+      photo_id: photo.id,
+      zoom: 1,
+      offset_x: 0,
+      offset_y: 0,
+      rotation: 0,
+      lut_id: bwLut.id,
+      lut_intensity: 80,
+    }));
+
+    const submitFilm = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}/submit-print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selected_photo_ids: [photo.id],
+        edits_per_photo: {},
+        frame_id: frame.id,
+        slot_transforms: slotTransforms,
+        print_copies: 2,
+        film_mode: 'all',
+        frame_lut_id: bwLut.id,
+        frame_lut_intensity: 80,
+      }),
+    });
+    assert.equal(submitFilm.status, 201);
+    const submitFilmJson = await submitFilm.json();
+    assert.equal(submitFilmJson.render_meta.dpi, 300);
+    assert.equal(submitFilmJson.session.saved_edit.film_mode, 'all');
+    assert.equal(submitFilmJson.session.saved_edit.frame_lut_id, bwLut.id);
+    assert.equal(submitFilmJson.session.saved_edit.frame_lut_intensity, 80);
+
+    // 5. Deleted/missing lut_id in per_slot mode falls back safely to original without error
+    const submitFallback = await fetch(`${srv.baseUrl}/api/mobile/session/${editToken}/submit-print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selected_photo_ids: [photo.id],
+        edits_per_photo: {},
+        frame_id: frame.id,
+        slot_transforms: frame.slots.map((s: { id: string }, idx: number) => ({
+          slot_id: s.id,
+          photo_id: photo.id,
+          zoom: 1,
+          offset_x: 0,
+          offset_y: 0,
+          rotation: 0,
+          lut_id: idx === 0 ? 'lut_deleted_nonexistent' : null,
+          lut_intensity: 100,
+        })),
+        print_copies: 2,
+        film_mode: 'per_slot',
+        frame_lut_id: null,
+        frame_lut_intensity: 100,
+      }),
+    });
+    assert.equal(submitFallback.status, 200);
+    const submitFallbackJson = await submitFallback.json();
+    assert.equal(submitFallbackJson.ok, true);
+    assert.equal(submitFallbackJson.updated, true);
+    assert.equal(submitFallbackJson.render_meta.dpi, 300);
+  } finally {
+    await srv.close();
+  }
+});

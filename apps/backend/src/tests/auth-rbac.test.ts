@@ -562,3 +562,162 @@ test('Shifts & Counter Workflow: /m redirect, Open Shift, Blind Mode, Lock/Resum
     await srv.close();
   }
 });
+
+test('Customer Album Theme RBAC (Owner-only config/MP3) & Mobile Session Engagement (view/heart/XSS messages)', async () => {
+  const prevOwnerEnv = process.env.OWNER_PASSWORD;
+  delete process.env.OWNER_PASSWORD;
+
+  const srv = await startFreshServer();
+  try {
+    // 1. Unauthenticated access to album config must return 401
+    const unauthGet = await fetch(`${srv.baseUrl}/api/studio/album-config`);
+    assert.equal(unauthGet.status, 401);
+    const unauthPatch = await fetch(`${srv.baseUrl}/api/studio/album-config`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ album_theme: 'christmas' }),
+    });
+    assert.equal(unauthPatch.status, 401);
+
+    // 2. Setup Owner & Staff accounts
+    const setupRes = await fetch(`${srv.baseUrl}/api/auth/owner/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'OwnerAlbum#2026', staff_pin: '123456' }),
+    });
+    assert.equal(setupRes.status, 201);
+    const ownerCookie = extractCookie(setupRes, 'sb_owner_session');
+    assert.ok(ownerCookie);
+
+    const createStaffRes = await fetch(`${srv.baseUrl}/api/studio/staff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ name: 'Thu Ngân', pin: '654321', role: 'staff' }),
+    });
+    assert.equal(createStaffRes.status, 201);
+
+    const staffLoginRes = await fetch(`${srv.baseUrl}/api/auth/staff/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '654321' }),
+    });
+    assert.equal(staffLoginRes.status, 200);
+    const staffCookie = extractCookie(staffLoginRes, 'sb_staff_session');
+    assert.ok(staffCookie);
+
+    // 3. STAFF trying to access or edit album config must be rejected (401/403)
+    const staffGet = await fetch(`${srv.baseUrl}/api/studio/album-config`, {
+      headers: { Cookie: staffCookie },
+    });
+    assert.ok(staffGet.status === 401 || staffGet.status === 403);
+
+    // 4. OWNER updates album config & uploads an .mp3 track
+    const patchRes = await fetch(`${srv.baseUrl}/api/studio/album-config`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({
+        album_theme: 'valentine',
+        album_title_template: 'Kỷ niệm {DD/MM} tại {studioName}',
+        album_music_enabled: true,
+        album_enable_slideshow: true,
+        album_enable_interactions: true,
+        album_enable_share: true,
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patchData = await patchRes.json();
+    assert.equal(patchData.config.album_theme, 'valentine');
+    assert.equal(patchData.config.album_title_template, 'Kỷ niệm {DD/MM} tại {studioName}');
+
+    const mp3Form = new FormData();
+    mp3Form.append('title', 'Ngày Xuân Vui Vẻ');
+    mp3Form.append('artist', 'Selfbooth Band');
+    mp3Form.append(
+      'file',
+      new Blob([new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00])], { type: 'audio/mpeg' }),
+      'festive.mp3'
+    );
+    const uploadTrackRes = await fetch(`${srv.baseUrl}/api/studio/album-tracks`, {
+      method: 'POST',
+      headers: { Cookie: ownerCookie },
+      body: mp3Form,
+    });
+    assert.equal(uploadTrackRes.status, 201);
+    const trackData = await uploadTrackRes.json();
+    assert.equal(trackData.track.title, 'Ngày Xuân Vui Vẻ');
+    assert.equal(trackData.config.default_track.id, trackData.track.id);
+
+    // 5. Create a paid order & test mobile session payload + view/heart/message XSS sanitization
+    const pkgsRes = await fetch(`${srv.baseUrl}/api/packages`, {
+      headers: { Cookie: ownerCookie },
+    });
+    const pkgsData = await pkgsRes.json();
+    const pkgId = pkgsData.packages[0].id;
+
+    const posRes = await fetch(`${srv.baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({
+        customer_name: 'Lan Anh',
+        customer_phone: '0901234567',
+        package_id: pkgId,
+        people_count: 2,
+        payment_method: 'CASH',
+      }),
+    });
+    assert.equal(posRes.status, 201);
+    const { order } = await posRes.json();
+    const token = order.session_token;
+
+    const sessRes = await fetch(`${srv.baseUrl}/api/mobile/session/${token}`);
+    assert.equal(sessRes.status, 200);
+    const sess = await sessRes.json();
+    assert.equal(sess.album_theme.album_theme, 'valentine');
+    assert.equal(sess.album_theme.default_track.title, 'Ngày Xuân Vui Vẻ');
+    assert.equal(sess.album_engagement.view_count, 0);
+
+    // Increment view
+    const viewRes = await fetch(`${srv.baseUrl}/api/mobile/session/${token}/view`, {
+      method: 'POST',
+    });
+    assert.equal(viewRes.status, 200);
+    assert.equal((await viewRes.json()).view_count, 1);
+
+    // Toggle heart add & remove
+    const heartAdd = await fetch(`${srv.baseUrl}/api/mobile/session/${token}/heart`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'add' }),
+    });
+    assert.equal(heartAdd.status, 200);
+    assert.equal((await heartAdd.json()).heart_count, 1);
+
+    // Post message with XSS tags -> must be stripped & max 200 chars
+    const msgRes = await fetch(`${srv.baseUrl}/api/mobile/session/${token}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        author_name: '<b>Minh</b>',
+        content: '<script>alert(1)</script>Chụp xinh quá studio ơi! ' + 'a'.repeat(250),
+      }),
+    });
+    assert.equal(msgRes.status, 201);
+    const msgData = await msgRes.json();
+    assert.equal(msgData.message.author_name, 'Minh');
+    assert.ok(!msgData.message.content.includes('<script>'));
+    assert.ok(msgData.message.content.length <= 200);
+    assert.equal(msgData.engagement.message_count, 1);
+
+    // Cleanup uploaded track
+    const delTrack = await fetch(
+      `${srv.baseUrl}/api/studio/album-tracks/${trackData.track.id}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } }
+    );
+    assert.equal(delTrack.status, 200);
+    assert.equal((await delTrack.json()).tracks.length, 0);
+  } finally {
+    if (prevOwnerEnv === undefined) delete process.env.OWNER_PASSWORD;
+    else process.env.OWNER_PASSWORD = prevOwnerEnv;
+    await srv.close();
+  }
+});

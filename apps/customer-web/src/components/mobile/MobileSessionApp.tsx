@@ -8,14 +8,58 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type {
+  AlbumEngagement,
+  AlbumThemeConfig,
   Frame,
+  MobileFilmMode,
   MobileSessionResponse,
   MobileSlotTransform,
 } from '@selfbooth/shared';
 import { mobileSessionApi } from '../../lib/api';
 import { getCustomerSocket } from '../../lib/socket';
+import { AlbumMessagesModal } from './AlbumMessagesModal';
+import { AlbumSlideshowModal, type SlideshowItem } from './AlbumSlideshowModal';
+import {
+  FestiveAlbumHeader,
+  formatAlbumDateParts,
+  renderAlbumTitle,
+} from './FestiveAlbumHeader';
 import { MobileDownloadDriveTab } from './MobileDownloadDriveTab';
 import { MobileUploadFramePrintTab } from './MobileUploadFramePrintTab';
+
+function isPrivateLanHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) {
+    return true;
+  }
+  if (/^192\.168\.\d+\.\d+$/.test(h) || /^10\.\d+\.\d+\.\d+$/.test(h)) {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d+)\.\d+\.\d+$/);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+const DEFAULT_FALLBACK_THEME: AlbumThemeConfig = {
+  album_theme: 'new_year',
+  album_cover_url: null,
+  album_title_template: 'Những mảnh ghép xinh xẻo ngày {DD/MM} tại {studioName}',
+  album_music_enabled: true,
+  album_enable_slideshow: true,
+  album_enable_interactions: true,
+  album_enable_share: true,
+  default_track: null,
+};
+
+const DEFAULT_FALLBACK_ENGAGEMENT: AlbumEngagement = {
+  view_count: 0,
+  heart_count: 0,
+  message_count: 0,
+  messages: [],
+};
 
 type MobileTab = 1 | 2;
 
@@ -61,6 +105,9 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
   const [selectedFrameId, setSelectedFrameId] = useState<string>('');
   const [slotTransforms, setSlotTransforms] = useState<Record<string, MobileSlotTransform>>({});
   const [printCopies, setPrintCopies] = useState<number>(2);
+  const [filmMode, setFilmMode] = useState<MobileFilmMode>('all');
+  const [frameLutId, setFrameLutId] = useState<string | null>(null);
+  const [frameLutIntensity, setFrameLutIntensity] = useState<number>(100);
 
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -73,6 +120,18 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
   } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  // Album festive features: music, slideshow, engagement (views/hearts/messages)
+  const [engagement, setEngagement] = useState<AlbumEngagement>(DEFAULT_FALLBACK_ENGAGEMENT);
+  const [isHearted, setIsHearted] = useState(false);
+  const [heartBusy, setHeartBusy] = useState(false);
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const [slideshowOpen, setSlideshowOpen] = useState(false);
+  const [isMusicPlaying, setIsMusicPlaying] = useState(false);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const userPausedMusicRef = useRef(false);
+  const autoPlayAttemptedRef = useRef(false);
+  const viewRecordedOrderRef = useRef<string | null>(null);
   const hydratedOrderIdRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -88,6 +147,9 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
   const hydrateFromSession = useCallback(
     (data: MobileSessionResponse) => {
       setSession(data);
+      if (data.album_engagement) {
+        setEngagement(data.album_engagement);
+      }
       const studioIds = data.photos.map((p) => p.id);
       const uploadedIds = (data.customer_uploads ?? []).map((u) => u.id);
       const validSet = new Set<string>([...uploadedIds, ...studioIds]);
@@ -107,6 +169,25 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
           }
           setSlotTransforms(buildDefaultSlotTransforms(frame, preferredForSlots, validSet, trMap));
           setPrintCopies(Math.max(1, saved.print_copies || data.order.included_prints || 2));
+
+          // Restore saved Film LUT settings for waiting_print editing convenience
+          const availableLutIds = new Set(
+            (data.luts ?? []).map((l) => l.id).filter((id): id is string => Boolean(id))
+          );
+          const restoredMode: MobileFilmMode =
+            saved.film_mode === 'per_slot' ? 'per_slot' : 'all';
+          const restoredFrameLut =
+            saved.frame_lut_id && availableLutIds.has(saved.frame_lut_id)
+              ? saved.frame_lut_id
+              : null;
+          const restoredIntensity =
+            typeof saved.frame_lut_intensity === 'number'
+              ? Math.max(0, Math.min(100, Math.round(saved.frame_lut_intensity)))
+              : 100;
+          setFilmMode(restoredMode);
+          setFrameLutId(restoredFrameLut);
+          setFrameLutIntensity(restoredIntensity);
+
           if (data.mobile_phase === 'waiting_print') {
             setActiveTab(2);
           }
@@ -115,6 +196,9 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
           setSelectedFrameId(firstFrame?.id ?? '');
           setSlotTransforms(buildDefaultSlotTransforms(firstFrame, preferredForSlots, validSet));
           setPrintCopies(Math.max(1, data.order.included_prints || 2));
+          setFilmMode('all');
+          setFrameLutId(null);
+          setFrameLutIntensity(100);
         }
         return;
       }
@@ -158,6 +242,222 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     return () => clearInterval(iv);
   }, [session?.drive_sync?.is_syncing, loadSession]);
 
+  // Increment album view_count once per browser session (sessionStorage dedupe) + restore local heart state
+  useEffect(() => {
+    const orderId = session?.order.id;
+    if (!orderId) return;
+
+    try {
+      setIsHearted(localStorage.getItem(`sb_album_hearted_${orderId}`) === '1');
+    } catch {
+      // ignore storage errors
+    }
+
+    if (viewRecordedOrderRef.current === orderId) return;
+    viewRecordedOrderRef.current = orderId;
+
+    const storageKey = `sb_album_viewed_${orderId}`;
+    let alreadyViewed = false;
+    try {
+      alreadyViewed = sessionStorage.getItem(storageKey) === '1';
+    } catch {
+      alreadyViewed = false;
+    }
+    if (alreadyViewed) return;
+
+    try {
+      sessionStorage.setItem(storageKey, '1');
+    } catch {
+      // ignore
+    }
+
+    mobileSessionApi
+      .recordAlbumView(sessionToken)
+      .then((res) => {
+        setEngagement((prev) => ({ ...prev, view_count: res.view_count }));
+      })
+      .catch(() => {
+        // non-critical telemetry
+      });
+  }, [session?.order.id, sessionToken]);
+
+  // Respect mobile autoplay policy: try playing softly on first user gesture if Studio enabled music
+  const activeTrackUrl =
+    session?.album_theme?.album_music_enabled && session?.album_theme?.default_track?.file_url
+      ? session.album_theme.default_track.file_url
+      : null;
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!activeTrackUrl) {
+      audio.pause();
+      setIsMusicPlaying(false);
+      return;
+    }
+    autoPlayAttemptedRef.current = false;
+
+    const trySoftPlay = () => {
+      if (autoPlayAttemptedRef.current || userPausedMusicRef.current) return;
+      autoPlayAttemptedRef.current = true;
+      const el = audioRef.current;
+      if (!el) return;
+      el.play()
+        .then(() => setIsMusicPlaying(true))
+        .catch(() => {
+          // Mobile autoplay blocked — keep silent without console error
+          setIsMusicPlaying(false);
+        });
+    };
+
+    const onFirstInteraction = () => {
+      trySoftPlay();
+      window.removeEventListener('pointerdown', onFirstInteraction);
+      window.removeEventListener('touchstart', onFirstInteraction);
+    };
+
+    window.addEventListener('pointerdown', onFirstInteraction, { passive: true });
+    window.addEventListener('touchstart', onFirstInteraction, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstInteraction);
+      window.removeEventListener('touchstart', onFirstInteraction);
+    };
+  }, [activeTrackUrl]);
+
+  const handleToggleMusic = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !activeTrackUrl) return;
+    if (isMusicPlaying) {
+      userPausedMusicRef.current = true;
+      audio.pause();
+      setIsMusicPlaying(false);
+    } else {
+      userPausedMusicRef.current = false;
+      audio
+        .play()
+        .then(() => setIsMusicPlaying(true))
+        .catch(() => {
+          setIsMusicPlaying(false);
+          showToast('Trình duyệt đang chặn phát nhạc — vui lòng chạm lại nút Play.');
+        });
+    }
+  }, [activeTrackUrl, isMusicPlaying, showToast]);
+
+  const handleToggleHeart = useCallback(async () => {
+    if (!session || heartBusy) return;
+    const nextHearted = !isHearted;
+    setHeartBusy(true);
+    setIsHearted(nextHearted);
+    setEngagement((prev) => ({
+      ...prev,
+      heart_count: Math.max(0, prev.heart_count + (nextHearted ? 1 : -1)),
+    }));
+    try {
+      const res = await mobileSessionApi.toggleAlbumHeart(
+        sessionToken,
+        nextHearted ? 'add' : 'remove'
+      );
+      setEngagement((prev) => ({ ...prev, heart_count: res.heart_count }));
+      try {
+        if (nextHearted) {
+          localStorage.setItem(`sb_album_hearted_${session.order.id}`, '1');
+        } else {
+          localStorage.removeItem(`sb_album_hearted_${session.order.id}`);
+        }
+      } catch {
+        // ignore
+      }
+      if (nextHearted) {
+        showToast('❤️ Đã thả tim cho album khoảnh khắc!');
+      }
+    } catch {
+      setIsHearted(!nextHearted);
+    } finally {
+      setHeartBusy(false);
+    }
+  }, [session, heartBusy, isHearted, sessionToken, showToast]);
+
+  const handleSubmitMessage = useCallback(
+    async (authorName: string, content: string) => {
+      const res = await mobileSessionApi.postAlbumMessage(sessionToken, {
+        author_name: authorName || undefined,
+        content,
+      });
+      setEngagement(res.engagement);
+      showToast('💌 Đã lưu lời nhắn kỷ niệm!');
+    },
+    [sessionToken, showToast]
+  );
+
+  const handleShareAlbum = useCallback(async () => {
+    if (!session) return;
+    const shareUrl = window.location.href;
+    const isLan = isPrivateLanHost(window.location.hostname);
+    const theme = session.album_theme ?? DEFAULT_FALLBACK_THEME;
+    const { ddmm } = formatAlbumDateParts(session.order.created_at);
+    const shareTitle = renderAlbumTitle(
+      theme.album_title_template,
+      ddmm,
+      session.studio.name
+    );
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && !isLan) {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: `${shareTitle} — ${session.studio.brand_short}`,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      window.prompt('Sao chép đường dẫn Album:', shareUrl);
+    }
+
+    if (isLan) {
+      showToast(
+        'Đã sao chép link! Link mở tốt nhất khi cùng mạng Wi-Fi Studio (hoặc dùng link Drive để gửi bạn bè).'
+      );
+    } else {
+      showToast('Đã sao chép link Album để chia sẻ!');
+    }
+  }, [session, showToast]);
+
+  const slideshowItems = useMemo<SlideshowItem[]>(() => {
+    if (!session) return [];
+    const items: SlideshowItem[] = [];
+    // Include rendered framed print outputs first if available
+    const seenUrls = new Set<string>();
+    for (const pj of session.print_jobs ?? []) {
+      if (pj.rendered_image_url && !seenUrls.has(pj.rendered_image_url)) {
+        seenUrls.add(pj.rendered_image_url);
+        items.push({
+          id: `pj_${pj.id}`,
+          url: pj.rendered_image_url,
+          label: `Khung ghép in · ${pj.frame_name}`,
+          sublabel: `${pj.copies} bản · 300 DPI`,
+        });
+      }
+    }
+    // Include all original studio photos
+    session.photos.forEach((p, idx) => {
+      const num = session.photos.length - idx;
+      items.push({
+        id: p.id,
+        url: p.thumb_url || p.file_url,
+        label: `Ảnh gốc #${String(num).padStart(2, '0')}`,
+        sublabel: session.order.room_name ?? undefined,
+      });
+    });
+    return items;
+  }, [session]);
+
   // Realtime Socket.IO subscription scoped strictly to this order
   useEffect(() => {
     if (!session?.order.id) return;
@@ -193,6 +493,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     socket.on('connect', joinOrderRoom);
     socket.on('photo:captured', onPhotoCaptured);
     socket.on('photo:updated', loadSession);
+    socket.on('presets:updated', loadSession);
     socket.on('mobile:shooting-finished', onShootingFinished);
     socket.on('order:updated', onOrderUpdated);
     socket.on('order:terminated', onTerminated);
@@ -201,6 +502,7 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
       socket.off('connect', joinOrderRoom);
       socket.off('photo:captured', onPhotoCaptured);
       socket.off('photo:updated', loadSession);
+      socket.off('presets:updated', loadSession);
       socket.off('mobile:shooting-finished', onShootingFinished);
       socket.off('order:updated', onOrderUpdated);
       socket.off('order:terminated', onTerminated);
@@ -300,6 +602,34 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     }
   }
 
+  function handleChangeFilmMode(nextMode: MobileFilmMode, activeSlotId: string | null) {
+    if (nextMode === filmMode) return;
+    if (nextMode === 'per_slot' && selectedFrame) {
+      // Seed per-slot LUTs from current frame-wide LUT so switching mode doesn't wipe the look
+      setSlotTransforms((prev) => {
+        const next = { ...prev };
+        for (const slot of selectedFrame.slots) {
+          const cur = next[slot.id];
+          if (cur && cur.lut_id === undefined) {
+            next[slot.id] = {
+              ...cur,
+              lut_id: frameLutId,
+              lut_intensity: frameLutIntensity,
+            };
+          }
+        }
+        return next;
+      });
+    } else if (nextMode === 'all' && activeSlotId) {
+      const curSlot = slotTransforms[activeSlotId];
+      if (curSlot && curSlot.lut_id !== undefined) {
+        setFrameLutId(curSlot.lut_id ?? null);
+        setFrameLutIntensity(curSlot.lut_intensity ?? 100);
+      }
+    }
+    setFilmMode(nextMode);
+  }
+
   async function handleSubmitPrint() {
     if (!session || !selectedFrame) return;
     setSubmitError(null);
@@ -318,7 +648,15 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
       );
       const slotList = selectedFrame.slots
         .map((slot) => ensuredSlots[slot.id])
-        .filter((x): x is MobileSlotTransform => Boolean(x?.photo_id));
+        .filter((x): x is MobileSlotTransform => Boolean(x?.photo_id))
+        .map((slot) => ({
+          ...slot,
+          lut_id: filmMode === 'per_slot' ? (slot.lut_id ?? null) : frameLutId,
+          lut_intensity:
+            filmMode === 'per_slot'
+              ? (slot.lut_intensity ?? 100)
+              : frameLutIntensity,
+        }));
 
       if (slotList.length === 0) {
         setSubmitError('Vui lòng chọn hoặc tải lên ít nhất 1 ảnh vào khung trước khi gửi in.');
@@ -331,6 +669,9 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
         frame_id: selectedFrame.id,
         slot_transforms: slotList,
         print_copies: printCopies,
+        film_mode: filmMode,
+        frame_lut_id: frameLutId,
+        frame_lut_intensity: frameLutIntensity,
       });
 
       setLastRenderMeta(res.render_meta);
@@ -395,82 +736,94 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
     ? Math.max(0, Math.ceil((Date.parse(effectiveExpiresAt) - nowMs) / 60000))
     : null;
 
+  const albumTheme = session.album_theme ?? DEFAULT_FALLBACK_THEME;
+  const { ddmm } = formatAlbumDateParts(order.created_at);
+  const resolvedAlbumTitle = renderAlbumTitle(
+    albumTheme.album_title_template,
+    ddmm,
+    session.studio.name
+  );
+
   return (
     <div className="min-h-dvh flex justify-center bg-[#F6F1E7]">
+      {/* Persistent background audio element (stays mounted across Tab 1, Tab 2 & Slideshow) */}
+      {activeTrackUrl && (
+        <audio
+          ref={audioRef}
+          src={activeTrackUrl}
+          loop
+          preload="none"
+          onPlay={() => setIsMusicPlaying(true)}
+          onPause={() => setIsMusicPlaying(false)}
+          onEnded={() => setIsMusicPlaying(false)}
+        />
+      )}
+
       <div className="mobile-shell w-full max-w-[480px] border-x-0 sm:border-x-2 border-[#18181B] shadow-xl flex flex-col">
-        {/* Sticky Mobile Session Header */}
-        <header className="sticky top-0 z-30 bg-[#FFFDF9] border-b-2 border-[#18181B] px-3.5 py-2.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="font-black text-xs tracking-tight truncate">
-                {session.studio.brand_short} · {order.order_code} · {order.customer_name}
-              </div>
-              <div className="text-[10px] font-bold text-zinc-600 flex items-center gap-1.5 mt-0.5">
-                <span>{order.room_name ?? 'Phòng chụp'}</span>
-                <span>•</span>
-                <span>{photos.length} ảnh gốc</span>
-                {!isShooting && !isPrinted && editMinsLeft !== null && (
-                  <>
-                    <span>•</span>
-                    <span className="inline-flex items-center gap-0.5 text-emerald-700 font-black">
-                      <Clock className="w-3 h-3" /> Giữ phiên {editMinsLeft}p
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
+        {/* Festive Album Cover Banner + Quick Action Bar */}
+        <FestiveAlbumHeader
+          studioName={session.studio.name}
+          brandShort={session.studio.brand_short}
+          orderCode={order.order_code}
+          customerName={order.customer_name}
+          roomName={order.room_name ?? 'Phòng chụp'}
+          capturedAt={order.created_at}
+          mobilePhase={mobile_phase}
+          editMinsLeft={editMinsLeft}
+          photoCount={photos.length}
+          slideCount={slideshowItems.length}
+          zipUrl={mobileSessionApi.getZipDownloadUrl(order.id)}
+          albumTheme={albumTheme}
+          engagement={engagement}
+          isHearted={isHearted}
+          heartBusy={heartBusy}
+          isMusicPlaying={isMusicPlaying}
+          onToggleMusic={handleToggleMusic}
+          onToggleHeart={handleToggleHeart}
+          onOpenMessages={() => setMessagesOpen(true)}
+          onShare={handleShareAlbum}
+          onOpenSlideshow={() => setSlideshowOpen(true)}
+        />
 
-            <span
-              className={`px-2.5 py-1 rounded-full border-[1.5px] border-[#18181B] text-[10px] font-black shrink-0 ${
-                isPrinted
-                  ? 'bg-[#A7F3D0]'
-                  : mobile_phase === 'waiting_print'
-                    ? 'bg-[#A5D8FF]'
-                    : isShooting
-                      ? 'bg-[#FFE066]'
-                      : 'bg-[#FBCFE8]'
-              }`}
+        {/* Sticky 2 Clear Tabs: 1. Tải ảnh & Drive | 2. Tải ảnh lên khung & In */}
+        {!isShooting && !mobile_expired && (
+          <header className="sticky top-0 z-30 bg-[#14132C]/95 backdrop-blur-md border-b border-white/15 px-3.5 py-2.5">
+            <nav
+              role="tablist"
+              aria-label="Quy trình nhận ảnh và gửi in"
+              className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#1F1D3D] border border-white/15"
             >
-              {isPrinted
-                ? '✓ Đã in xong'
-                : mobile_phase === 'waiting_print'
-                  ? '🖨️ Chờ in'
-                  : isShooting
-                    ? '📸 Đang chụp'
-                    : '✨ Nhận ảnh & In'}
-            </span>
-          </div>
-
-          {/* 2 Clear Tabs: 1. Tải ảnh & Drive | 2. Tải ảnh lên khung & In */}
-          {!isShooting && !mobile_expired && (
-            <nav role="tablist" aria-label="Quy trình nhận ảnh và gửi in" className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 1}
                 onClick={() => setActiveTab(1)}
-                className={`neo-btn py-2 px-2 text-xs flex items-center justify-center gap-1.5 ${
-                  activeTab === 1 ? 'bg-[#FFE066]' : 'bg-white'
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  activeTab === 1
+                    ? 'bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[#18181B] shadow-[0_0_12px_rgba(249,221,115,0.35)]'
+                    : 'text-indigo-100/85 hover:bg-white/10'
                 }`}
               >
                 <Cloud className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">1. Tải ảnh &amp; Drive</span>
+                <span className="truncate">1. TẢI ẢNH &amp; DRIVE ({photos.length})</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 2}
                 onClick={() => setActiveTab(2)}
-                className={`neo-btn py-2 px-2 text-xs flex items-center justify-center gap-1.5 ${
-                  activeTab === 2 ? 'bg-[#FF9AA2]' : 'bg-white'
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  activeTab === 2
+                    ? 'bg-gradient-to-r from-[#FF9AA2] to-[#F472B6] text-[#18181B] shadow-[0_0_12px_rgba(255,154,162,0.35)]'
+                    : 'text-indigo-100/85 hover:bg-white/10'
                 }`}
               >
                 <FrameIcon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">2. Tải ảnh lên khung &amp; In</span>
+                <span className="truncate">2. TẢI ẢNH LÊN KHUNG &amp; IN</span>
               </button>
             </nav>
-          )}
-        </header>
+          </header>
+        )}
 
         {/* Main Content */}
         <main className="flex-1">
@@ -531,10 +884,14 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
 
               {activeTab === 2 && (
                 <MobileUploadFramePrintTab
+                  sessionToken={sessionToken}
                   session={session}
                   selectedFrame={selectedFrame}
                   slotTransforms={slotTransforms}
                   printCopies={printCopies}
+                  filmMode={filmMode}
+                  frameLutId={frameLutId}
+                  frameLutIntensity={frameLutIntensity}
                   uploading={uploading}
                   uploadError={uploadError}
                   submitting={submitting}
@@ -545,6 +902,12 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
                   onSelectFrame={handleSelectFrame}
                   onUpdateSlot={handleUpdateSlot}
                   onChangeCopies={setPrintCopies}
+                  onChangeFilmMode={handleChangeFilmMode}
+                  onChangeFrameLut={(lutId) => {
+                    setFrameLutId(lutId);
+                    if (lutId && frameLutIntensity <= 0) setFrameLutIntensity(100);
+                  }}
+                  onChangeFrameLutIntensity={setFrameLutIntensity}
                   onSubmitPrint={handleSubmitPrint}
                 />
               )}
@@ -552,8 +915,28 @@ export function MobileSessionApp({ sessionToken }: MobileSessionAppProps) {
           )}
         </main>
 
+        {/* Full-screen Slideshow Modal */}
+        <AlbumSlideshowModal
+          open={slideshowOpen}
+          items={slideshowItems}
+          title={resolvedAlbumTitle}
+          hasMusic={Boolean(activeTrackUrl)}
+          isMusicPlaying={isMusicPlaying}
+          onToggleMusic={handleToggleMusic}
+          onClose={() => setSlideshowOpen(false)}
+        />
+
+        {/* Guestbook Messages Modal */}
+        <AlbumMessagesModal
+          open={messagesOpen}
+          messages={engagement.messages}
+          defaultAuthor={order.customer_name}
+          onClose={() => setMessagesOpen(false)}
+          onSubmitMessage={handleSubmitMessage}
+        />
+
         {toast && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] neo-card-sm bg-[#18181B] text-[#FFE066] px-4 py-2 text-xs font-bold max-w-[90vw] text-center">
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] neo-card-sm bg-[#18181B] text-[#FFE066] px-4 py-2 text-xs font-bold max-w-[90vw] text-center">
             {toast}
           </div>
         )}

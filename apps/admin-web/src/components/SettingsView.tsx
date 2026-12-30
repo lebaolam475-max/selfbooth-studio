@@ -29,6 +29,7 @@ import type {
   Studio,
 } from '@selfbooth/shared';
 import { api } from '../lib/api';
+import { AlbumThemeSettingsCard } from './AlbumThemeSettingsCard';
 import { PrinterSettingsCard } from './PrinterSettingsCard';
 
 interface SettingsViewProps {
@@ -39,7 +40,7 @@ interface SettingsViewProps {
   onNotify: (msg: string) => void;
 }
 
-type SettingsSectionKey = 'studio' | 'staff' | 'telegram' | 'drive' | 'system';
+type SettingsSectionKey = 'studio' | 'album' | 'staff' | 'telegram' | 'drive' | 'system';
 
 const SETTINGS_PILLS: Array<{
   key: SettingsSectionKey;
@@ -54,6 +55,13 @@ const SETTINGS_PILLS: Array<{
     pastelBg: '#FFE066',
     dotColor: '#CA8A04',
     subtitle: 'Thông tin hóa đơn, cấu hình VietQR & kết nối máy in tự động',
+  },
+  {
+    key: 'album',
+    title: 'Giao diện Album',
+    pastelBg: '#FED7AA',
+    dotColor: '#EA580C',
+    subtitle: 'Chủ đề lễ hội, ảnh bìa, nhạc nền .mp3 & nút tương tác trang /m/s/:sessionToken',
   },
   {
     key: 'staff',
@@ -477,6 +485,7 @@ export function SettingsView({ studio, network, staff, onRefresh, onNotify }: Se
 
   function getPillBadge(key: SettingsSectionKey): string {
     if (key === 'studio') return isVietQrReady ? 'Sẵn sàng' : 'Chưa STK';
+    if (key === 'album') return 'Lễ hội';
     if (key === 'staff') return `${staff.length} TK`;
     if (key === 'telegram') return isTelegramConfigured ? 'Đã bật' : 'Chưa bật';
     if (key === 'drive') return isDriveConnected ? 'Đã kết nối' : 'Chưa bật';
@@ -519,11 +528,11 @@ export function SettingsView({ studio, network, staff, onRefresh, onNotify }: Se
         </div>
       </div>
 
-      {/* Row 2: 5 Full-Width Section Pills */}
+      {/* Row 2: 6 Full-Width Section Pills */}
       <div
         role="tablist"
         aria-label="Mục cài đặt hệ thống"
-        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5"
       >
         {SETTINGS_PILLS.map((pill) => {
           const isSelected = activeSection === pill.key;
@@ -576,6 +585,15 @@ export function SettingsView({ studio, network, staff, onRefresh, onNotify }: Se
         </div>
         <span className="text-xs font-semibold text-zinc-600">{activePillMeta.subtitle}</span>
       </div>
+
+      {/* SECTION: CUSTOMER ALBUM THEME & MUSIC */}
+      {activeSection === 'album' && (
+        <AlbumThemeSettingsCard
+          studio={studio}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* SECTION 1: STUDIO, VIETQR & PRINTERS */}
       {activeSection === 'studio' && (

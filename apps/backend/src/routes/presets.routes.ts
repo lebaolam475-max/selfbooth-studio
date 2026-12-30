@@ -77,6 +77,7 @@ function jsonContainsLutRef(rawJson: string | null | undefined, presetId: string
   try {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     if (parsed.preset_id === presetId || (slug && parsed.preset_id === slug)) return true;
+    if (parsed.frame_lut_id === presetId || (slug && parsed.frame_lut_id === slug)) return true;
 
     const editsPerPhoto = parsed.edits_per_photo;
     if (editsPerPhoto && typeof editsPerPhoto === 'object') {
@@ -90,6 +91,15 @@ function jsonContainsLutRef(rawJson: string | null | undefined, presetId: string
       for (const slot of slots) {
         const s = slot as Record<string, unknown>;
         if (s?.preset_id === presetId || (slug && s?.preset_id === slug)) return true;
+        if (s?.lut_id === presetId || (slug && s?.lut_id === slug)) return true;
+      }
+    }
+
+    const slotTransforms = parsed.slot_transforms;
+    if (Array.isArray(slotTransforms)) {
+      for (const slot of slotTransforms) {
+        const s = slot as Record<string, unknown>;
+        if (s?.lut_id === presetId || (slug && s?.lut_id === slug)) return true;
       }
     }
     return false;

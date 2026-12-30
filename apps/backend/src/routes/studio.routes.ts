@@ -1,9 +1,14 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
+import multer from 'multer';
+import sharp from 'sharp';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { ALBUM_COVERS_DIR, ALBUM_MUSIC_DIR } from '../db/connection.js';
 import { DEFAULT_STUDIO_ID } from '../db/seed.js';
+import { getAlbumThemeConfig, listAlbumTracks } from '../services/album.service.js';
 import {
   buildOAuthStartUrl,
   configureLocalFolderDrive,
@@ -86,6 +91,40 @@ const oauthConfigSchema = z.object({
   root_folder_id: z.string().max(200).optional().nullable(),
   root_folder_name: z.string().max(120).optional().nullable(),
 });
+
+const albumConfigSchema = z.object({
+  album_theme: z.enum(['default', 'new_year', 'christmas', 'valentine', 'none']).optional(),
+  album_title_template: z.string().trim().min(1, 'Tiêu đề không được để trống').max(160).optional(),
+  album_music_enabled: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+  album_enable_slideshow: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+  album_enable_interactions: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+  album_enable_share: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+});
+
+const MAX_ALBUM_COVER_BYTES = 10 * 1024 * 1024; // 10MB
+const MAX_ALBUM_MUSIC_BYTES = 15 * 1024 * 1024; // 15MB
+
+const albumCoverMulter = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_ALBUM_COVER_BYTES, files: 1 },
+});
+
+const albumMusicMulter = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_ALBUM_MUSIC_BYTES, files: 1 },
+});
+
+function safelyUnlinkInsideDir(filePath: string, rootDir: string): void {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(filePath);
+  if (resolvedTarget.startsWith(resolvedRoot + path.sep) && fs.existsSync(resolvedTarget)) {
+    try {
+      fs.unlinkSync(resolvedTarget);
+    } catch {
+      // ignore fs cleanup error
+    }
+  }
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -474,6 +513,292 @@ export function createStudioRouter(db: DatabaseSync): Router {
     db.prepare('DELETE FROM staff_members WHERE id = ?').run(req.params.id);
     db.prepare(`DELETE FROM users WHERE id = ? AND role = 'staff'`).run(req.params.id);
     res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // CUSTOMER ALBUM THEME, COVER & BACKGROUND MUSIC (.MP3) — OWNER ONLY
+  // =========================================================================
+  router.get('/album-config', (_req, res) => {
+    res.json({
+      config: getAlbumThemeConfig(db),
+      tracks: listAlbumTracks(db),
+    });
+  });
+
+  router.patch('/album-config', (req, res) => {
+    const parsed = albumConfigSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Cấu hình giao diện Album không hợp lệ' });
+      return;
+    }
+
+    const updates: string[] = [];
+    const values: Array<string | number> = [];
+
+    if (parsed.data.album_theme !== undefined) {
+      updates.push('album_theme = ?');
+      values.push(parsed.data.album_theme);
+    }
+    if (parsed.data.album_title_template !== undefined) {
+      updates.push('album_title_template = ?');
+      values.push(parsed.data.album_title_template);
+    }
+    if (parsed.data.album_music_enabled !== undefined) {
+      updates.push('album_music_enabled = ?');
+      values.push(parsed.data.album_music_enabled ? 1 : 0);
+    }
+    if (parsed.data.album_enable_slideshow !== undefined) {
+      updates.push('album_enable_slideshow = ?');
+      values.push(parsed.data.album_enable_slideshow ? 1 : 0);
+    }
+    if (parsed.data.album_enable_interactions !== undefined) {
+      updates.push('album_enable_interactions = ?');
+      values.push(parsed.data.album_enable_interactions ? 1 : 0);
+    }
+    if (parsed.data.album_enable_share !== undefined) {
+      updates.push('album_enable_share = ?');
+      values.push(parsed.data.album_enable_share ? 1 : 0);
+    }
+
+    if (updates.length > 0) {
+      db.prepare(
+        `UPDATE studios SET ${updates.join(', ')}, updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(...values, DEFAULT_STUDIO_ID);
+    }
+
+    const studio = getSanitizedStudio(db);
+    realtimeHub.emitAdmin('studio:updated', studio);
+    res.json({
+      config: getAlbumThemeConfig(db),
+      tracks: listAlbumTracks(db),
+      studio,
+    });
+  });
+
+  router.post('/album-cover', (req, res) => {
+    albumCoverMulter.single('file')(req, res, async (multerErr) => {
+      if (multerErr) {
+        if (multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({ error: 'Ảnh bìa tối đa 10MB.' });
+          return;
+        }
+        res.status(400).json({ error: multerErr instanceof Error ? multerErr.message : 'Lỗi tải ảnh bìa.' });
+        return;
+      }
+
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Vui lòng chọn file ảnh bìa (JPG, PNG, WebP).' });
+        return;
+      }
+
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const mime = (file.mimetype || '').toLowerCase();
+      const validImg =
+        ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ||
+        ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mime);
+      if (!validImg) {
+        res.status(400).json({ error: 'Chỉ hỗ trợ ảnh bìa định dạng JPG, PNG hoặc WebP.' });
+        return;
+      }
+
+      const oldRow = db
+        .prepare('SELECT album_cover_url FROM studios WHERE id = ?')
+        .get(DEFAULT_STUDIO_ID) as { album_cover_url?: string | null } | undefined;
+
+      fs.mkdirSync(ALBUM_COVERS_DIR, { recursive: true });
+      const filename = `cover_${Date.now()}_${generateId('cv')}.jpg`;
+      const diskPath = path.join(ALBUM_COVERS_DIR, filename);
+
+      try {
+        await sharp(file.buffer)
+          .rotate()
+          .resize({ width: 1600, height: 1000, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 86, mozjpeg: true })
+          .toFile(diskPath);
+      } catch {
+        res.status(400).json({ error: 'Không thể xử lý file ảnh bìa. Vui lòng thử ảnh JPG/PNG khác.' });
+        return;
+      }
+
+      const coverUrl = `/uploads/album/covers/${filename}`;
+      db.prepare(
+        `UPDATE studios SET album_cover_url = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(coverUrl, DEFAULT_STUDIO_ID);
+
+      if (oldRow?.album_cover_url && oldRow.album_cover_url.startsWith('/uploads/album/covers/')) {
+        safelyUnlinkInsideDir(
+          path.join(ALBUM_COVERS_DIR, path.basename(oldRow.album_cover_url)),
+          ALBUM_COVERS_DIR
+        );
+      }
+
+      const studio = getSanitizedStudio(db);
+      realtimeHub.emitAdmin('studio:updated', studio);
+      res.status(201).json({
+        config: getAlbumThemeConfig(db),
+        tracks: listAlbumTracks(db),
+        studio,
+      });
+    });
+  });
+
+  router.delete('/album-cover', (_req, res) => {
+    const oldRow = db
+      .prepare('SELECT album_cover_url FROM studios WHERE id = ?')
+      .get(DEFAULT_STUDIO_ID) as { album_cover_url?: string | null } | undefined;
+
+    db.prepare(
+      `UPDATE studios SET album_cover_url = NULL, updated_at = datetime('now', 'localtime') WHERE id = ?`
+    ).run(DEFAULT_STUDIO_ID);
+
+    if (oldRow?.album_cover_url && oldRow.album_cover_url.startsWith('/uploads/album/covers/')) {
+      safelyUnlinkInsideDir(
+        path.join(ALBUM_COVERS_DIR, path.basename(oldRow.album_cover_url)),
+        ALBUM_COVERS_DIR
+      );
+    }
+
+    const studio = getSanitizedStudio(db);
+    realtimeHub.emitAdmin('studio:updated', studio);
+    res.json({
+      config: getAlbumThemeConfig(db),
+      tracks: listAlbumTracks(db),
+      studio,
+    });
+  });
+
+  router.post('/album-tracks', (req, res) => {
+    albumMusicMulter.single('file')(req, res, (multerErr) => {
+      if (multerErr) {
+        if (multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({ error: 'File nhạc .mp3 tối đa 15MB.' });
+          return;
+        }
+        res.status(400).json({ error: multerErr instanceof Error ? multerErr.message : 'Lỗi tải file nhạc.' });
+        return;
+      }
+
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Vui lòng chọn file nhạc nền định dạng .mp3.' });
+        return;
+      }
+
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const mime = (file.mimetype || '').toLowerCase();
+      const isMp3 = ext === '.mp3' || mime === 'audio/mpeg' || mime === 'audio/mp3';
+      if (!isMp3) {
+        res.status(400).json({ error: 'Chỉ hỗ trợ file nhạc nền định dạng .mp3 (tối đa 15MB).' });
+        return;
+      }
+
+      const fallbackTitle = path
+        .basename(file.originalname || 'Nhạc nền Studio', path.extname(file.originalname || ''))
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      const title = String(req.body?.title ?? '').trim().slice(0, 120) || fallbackTitle || 'Nhạc nền Studio';
+      const artist = String(req.body?.artist ?? '').trim().slice(0, 100);
+      const wantDefault =
+        req.body?.is_default === true ||
+        req.body?.is_default === 'true' ||
+        req.body?.is_default === '1';
+
+      fs.mkdirSync(ALBUM_MUSIC_DIR, { recursive: true });
+      const trackId = generateId('trk');
+      const filename = `${trackId}.mp3`;
+      const diskPath = path.join(ALBUM_MUSIC_DIR, filename);
+      fs.writeFileSync(diskPath, file.buffer);
+
+      const fileUrl = `/uploads/album/music/${filename}`;
+      const existingCountRow = db
+        .prepare('SELECT COUNT(*) AS cnt FROM album_tracks WHERE studio_id = ?')
+        .get(DEFAULT_STUDIO_ID) as { cnt: number };
+      const shouldBeDefault = wantDefault || Number(existingCountRow?.cnt ?? 0) === 0;
+
+      if (shouldBeDefault) {
+        db.prepare('UPDATE album_tracks SET is_default = 0 WHERE studio_id = ?').run(DEFAULT_STUDIO_ID);
+      }
+
+      db.prepare(
+        `INSERT INTO album_tracks (id, studio_id, title, artist, file_url, disk_path, size_bytes, is_default)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        trackId,
+        DEFAULT_STUDIO_ID,
+        title,
+        artist,
+        fileUrl,
+        diskPath,
+        file.size,
+        shouldBeDefault ? 1 : 0
+      );
+
+      const track = db
+        .prepare(
+          `SELECT id, studio_id, title, artist, file_url, size_bytes, is_default, created_at
+           FROM album_tracks WHERE id = ?`
+        )
+        .get(trackId);
+
+      res.status(201).json({
+        track,
+        config: getAlbumThemeConfig(db),
+        tracks: listAlbumTracks(db),
+      });
+    });
+  });
+
+  router.patch('/album-tracks/:id/default', (req, res) => {
+    const target = db
+      .prepare('SELECT id FROM album_tracks WHERE id = ? AND studio_id = ?')
+      .get(req.params.id, DEFAULT_STUDIO_ID) as { id: string } | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy bài nhạc.' });
+      return;
+    }
+
+    db.prepare('UPDATE album_tracks SET is_default = 0 WHERE studio_id = ?').run(DEFAULT_STUDIO_ID);
+    db.prepare('UPDATE album_tracks SET is_default = 1 WHERE id = ?').run(target.id);
+
+    res.json({
+      config: getAlbumThemeConfig(db),
+      tracks: listAlbumTracks(db),
+    });
+  });
+
+  router.delete('/album-tracks/:id', (req, res) => {
+    const target = db
+      .prepare('SELECT id, disk_path, is_default FROM album_tracks WHERE id = ? AND studio_id = ?')
+      .get(req.params.id, DEFAULT_STUDIO_ID) as
+      | { id: string; disk_path: string; is_default: number }
+      | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy bài nhạc.' });
+      return;
+    }
+
+    db.prepare('DELETE FROM album_tracks WHERE id = ?').run(target.id);
+    if (target.disk_path) {
+      safelyUnlinkInsideDir(target.disk_path, ALBUM_MUSIC_DIR);
+    }
+
+    if (target.is_default === 1) {
+      const nextTrack = db
+        .prepare(
+          `SELECT id FROM album_tracks WHERE studio_id = ? ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(DEFAULT_STUDIO_ID) as { id: string } | undefined;
+      if (nextTrack) {
+        db.prepare('UPDATE album_tracks SET is_default = 1 WHERE id = ?').run(nextTrack.id);
+      }
+    }
+
+    res.json({
+      ok: true,
+      config: getAlbumThemeConfig(db),
+      tracks: listAlbumTracks(db),
+    });
   });
 
   // =========================================================================

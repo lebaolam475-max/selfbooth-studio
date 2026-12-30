@@ -6,24 +6,40 @@ import sharp, { type OutputInfo } from 'sharp';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type {
+  MobileFilmLutItem,
   MobileSessionPhase,
   MobileSubmitPrintPayload,
   NonDestructiveEditConfig,
   PrintRequestNotification,
 } from '@selfbooth/shared';
-import { RENDERS_UPLOAD_DIR, STORAGE_ORDERS_DIR } from '../db/connection.js';
+import { PHOTOS_UPLOAD_DIR, RENDERS_UPLOAD_DIR, STORAGE_ORDERS_DIR } from '../db/connection.js';
 import { DEFAULT_STUDIO_ID } from '../db/seed.js';
+import {
+  getAlbumThemeConfig,
+  getOrderAlbumEngagement,
+  sanitizePlainText,
+} from '../services/album.service.js';
 import {
   getOrderDriveSyncInfo,
   queueOrderDriveSync,
   queueRenderedPrintDriveSync,
 } from '../services/drive-sync.service.js';
+import {
+  applyCubeLutToRgba,
+  getCubeFileMeta,
+  renderLutPreviewBuffer,
+} from '../services/lut.service.js';
 import { decorateOrderRow } from '../services/payment.service.js';
 import { generateId, generateSessionToken } from '../services/pin.service.js';
 import { triggerAutoPrintPhoto } from '../services/printer.service.js';
 import { realtimeHub } from '../services/realtime.service.js';
 import { releaseRoomsForOrder } from '../services/room-session.service.js';
-import { clampSliders, renderNonDestructivePrint } from '../services/render-engine.service.js';
+import {
+  clampSliders,
+  getCachedLut,
+  renderNonDestructivePrint,
+  resolveOriginalPhotoPath,
+} from '../services/render-engine.service.js';
 import { nowVnIso } from '../services/time.service.js';
 import { getEnrichedRooms } from './rooms.routes.js';
 
@@ -99,6 +115,8 @@ const slotTransformSchema = z.object({
   offset_x: z.number().min(-100).max(100).default(0),
   offset_y: z.number().min(-100).max(100).default(0),
   rotation: z.number().default(0),
+  lut_id: z.string().nullable().optional(),
+  lut_intensity: z.number().min(0).max(100).optional(),
 });
 
 const mobileSubmitPrintSchema = z.object({
@@ -107,7 +125,108 @@ const mobileSubmitPrintSchema = z.object({
   frame_id: z.string().min(1, 'Vui lòng chọn khung in.'),
   slot_transforms: z.array(slotTransformSchema).min(1, 'Vui lòng ghép ít nhất 1 ảnh vào khung.'),
   print_copies: z.number().int().min(1).max(20).default(1),
+  film_mode: z.enum(['all', 'per_slot']).optional(),
+  frame_lut_id: z.string().nullable().optional(),
+  frame_lut_intensity: z.number().min(0).max(100).optional(),
 });
+
+const PHOTO_LUT_PREVIEW_CACHE_MAX = 48;
+const photoLutPreviewCache = new Map<string, Buffer>();
+
+function getCachedPhotoLutPreview(key: string): Buffer | undefined {
+  const hit = photoLutPreviewCache.get(key);
+  if (hit) {
+    // Refresh LRU order
+    photoLutPreviewCache.delete(key);
+    photoLutPreviewCache.set(key, hit);
+  }
+  return hit;
+}
+
+function setCachedPhotoLutPreview(key: string, buf: Buffer): void {
+  if (photoLutPreviewCache.size >= PHOTO_LUT_PREVIEW_CACHE_MAX) {
+    const oldestKey = photoLutPreviewCache.keys().next().value;
+    if (oldestKey) photoLutPreviewCache.delete(oldestKey);
+  }
+  photoLutPreviewCache.set(key, buf);
+}
+
+function buildMobileFilmLuts(db: DatabaseSync, sessionToken: string): MobileFilmLutItem[] {
+  const encodedToken = encodeURIComponent(sessionToken);
+  const enabledRows = db
+    .prepare(
+      `SELECT id, name, slug, cube_file_url, preview_css_filter, badge_color
+       FROM color_presets
+       WHERE is_active = 1
+         AND deleted_at IS NULL
+         AND id != 'lut_original'
+         AND slug != 'original'
+       ORDER BY sort_order ASC, created_at ASC`
+    )
+    .all() as Array<{
+    id: string;
+    name: string;
+    slug: string;
+    cube_file_url: string;
+    preview_css_filter: string;
+    badge_color: string;
+  }>;
+
+  const items: MobileFilmLutItem[] = [
+    {
+      id: null,
+      name: 'Gốc',
+      thumbnail_url: `/api/mobile/session/${encodedToken}/lut-thumb/lut_original?v=original`,
+      is_default: true,
+      badge_color: '#FFFFFF',
+      preview_css_filter: 'none',
+    },
+  ];
+
+  for (const row of enabledRows) {
+    const meta = getCubeFileMeta(row.cube_file_url);
+    if (!meta.diskPath) continue;
+    items.push({
+      id: row.id,
+      name: row.name,
+      thumbnail_url: `/api/mobile/session/${encodedToken}/lut-thumb/${encodeURIComponent(row.id)}?v=${meta.hash}`,
+      is_default: false,
+      badge_color: row.badge_color || '#FFE066',
+      preview_css_filter: row.preview_css_filter || 'none',
+    });
+  }
+
+  return items;
+}
+
+function resolveMobilePhotoPreviewPath(
+  db: DatabaseSync,
+  orderId: string,
+  photoId: string
+): string | null {
+  const photoRow = db
+    .prepare('SELECT file_url, thumb_url FROM photos WHERE id = ? AND order_id = ?')
+    .get(photoId, orderId) as { file_url: string; thumb_url: string | null } | undefined;
+  if (photoRow) {
+    if (photoRow.thumb_url && photoRow.thumb_url.startsWith('/uploads/photos/')) {
+      const rel = photoRow.thumb_url.replace(/^\/uploads\/photos\//, '');
+      const fullPreview = path.join(PHOTOS_UPLOAD_DIR, rel);
+      if (fs.existsSync(fullPreview)) return fullPreview;
+    }
+    return resolveOriginalPhotoPath(photoRow.file_url);
+  }
+
+  const uploadRow = db
+    .prepare('SELECT disk_path FROM customer_uploads WHERE id = ? AND order_id = ?')
+    .get(photoId, orderId) as { disk_path: string } | undefined;
+  if (uploadRow?.disk_path) {
+    const previewPath = uploadRow.disk_path.replace(/\.[^.]+$/, '_preview.jpg');
+    if (fs.existsSync(previewPath)) return previewPath;
+    if (fs.existsSync(uploadRow.disk_path)) return uploadRow.disk_path;
+  }
+
+  return null;
+}
 
 function loadOrderByToken(db: DatabaseSync, token: string) {
   const row = db
@@ -198,6 +317,9 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
     )
     .all();
 
+  const tokenForLuts = String(order.session_token || order.edit_token || orderId);
+  const luts = buildMobileFilmLuts(db, tokenForLuts);
+
   const printJobs = db
     .prepare('SELECT * FROM print_jobs WHERE order_id = ? ORDER BY created_at DESC')
     .all(orderId);
@@ -234,12 +356,15 @@ export function buildMobileSessionPayload(db: DatabaseSync, orderId: string) {
     drive_sync: driveSync,
     frames,
     presets,
+    luts,
     print_jobs: printJobs,
     saved_edit: savedEdit,
     album: {
       expiry_days: expiryDays,
       expires_at: albumExpiresAt,
     },
+    album_theme: getAlbumThemeConfig(db),
+    album_engagement: getOrderAlbumEngagement(db, orderId),
   };
 }
 
@@ -288,6 +413,271 @@ export function createMobileRouter(db: DatabaseSync): Router {
     }
 
     res.json(payload);
+  });
+
+  /**
+   * POST /api/mobile/session/:token/view
+   * Increments album view counter for this session (deduped client-side via sessionStorage).
+   */
+  router.post('/session/:token/view', (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const order = loadOrderByToken(db, token);
+    if (!order || order.status === 'cancelled' || order.status === 'expired') {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+
+    const orderId = String(order.id);
+    db.prepare(
+      `UPDATE orders
+       SET album_view_count = COALESCE(album_view_count, 0) + 1
+       WHERE id = ?`
+    ).run(orderId);
+
+    const row = db
+      .prepare('SELECT COALESCE(album_view_count, 0) AS view_count FROM orders WHERE id = ?')
+      .get(orderId) as { view_count: number } | undefined;
+
+    res.json({ ok: true, view_count: Number(row?.view_count ?? 1) });
+  });
+
+  /**
+   * POST /api/mobile/session/:token/heart
+   * Increments or decrements album heart counter for this session.
+   */
+  router.post('/session/:token/heart', (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const order = loadOrderByToken(db, token);
+    if (!order || order.status === 'cancelled' || order.status === 'expired') {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+
+    const config = getAlbumThemeConfig(db);
+    if (!config.album_enable_interactions) {
+      res.status(403).json({ error: 'Studio đã tắt chế độ tương tác cho album.' });
+      return;
+    }
+
+    const action = req.body?.action === 'remove' ? 'remove' : 'add';
+    const orderId = String(order.id);
+    if (action === 'remove') {
+      db.prepare(
+        `UPDATE orders
+         SET album_heart_count = MAX(0, COALESCE(album_heart_count, 0) - 1)
+         WHERE id = ?`
+      ).run(orderId);
+    } else {
+      db.prepare(
+        `UPDATE orders
+         SET album_heart_count = COALESCE(album_heart_count, 0) + 1
+         WHERE id = ?`
+      ).run(orderId);
+    }
+
+    const row = db
+      .prepare('SELECT COALESCE(album_heart_count, 0) AS heart_count FROM orders WHERE id = ?')
+      .get(orderId) as { heart_count: number } | undefined;
+
+    res.json({ ok: true, heart_count: Number(row?.heart_count ?? 0) });
+  });
+
+  /**
+   * POST /api/mobile/session/:token/messages
+   * Posts a short XSS-sanitized guestbook message (max 200 chars) attached to this album session.
+   */
+  router.post('/session/:token/messages', (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const order = loadOrderByToken(db, token);
+    if (!order || order.status === 'cancelled' || order.status === 'expired') {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+
+    const config = getAlbumThemeConfig(db);
+    if (!config.album_enable_interactions) {
+      res.status(403).json({ error: 'Studio đã tắt chế độ tương tác cho album.' });
+      return;
+    }
+
+    const rawContent = typeof req.body?.content === 'string' ? req.body.content : '';
+    const rawAuthor = typeof req.body?.author_name === 'string' ? req.body.author_name : '';
+
+    const cleanContent = sanitizePlainText(rawContent, 200);
+    if (!cleanContent) {
+      res.status(400).json({ error: 'Vui lòng nhập lời nhắn ngắn (tối đa 200 ký tự).' });
+      return;
+    }
+    const cleanAuthor = sanitizePlainText(rawAuthor, 40) || 'Khách ghé thăm';
+
+    const orderId = String(order.id);
+    const msgId = generateId('amsg');
+    db.prepare(
+      `INSERT INTO album_messages (id, order_id, author_name, content)
+       VALUES (?, ?, ?, ?)`
+    ).run(msgId, orderId, cleanAuthor, cleanContent);
+
+    const message = db
+      .prepare(
+        `SELECT id, order_id, author_name, content, created_at
+         FROM album_messages WHERE id = ?`
+      )
+      .get(msgId);
+
+    const engagement = getOrderAlbumEngagement(db, orderId);
+    res.status(201).json({
+      ok: true,
+      message,
+      engagement,
+    });
+  });
+
+  /**
+   * GET /api/mobile/session/:token/luts
+   * Public session-scoped list of enabled studio .cube 3D LUTs.
+   * Always includes fixed first item "Gốc" (id: null, is_default: true).
+   */
+  router.get('/session/:token/luts', (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const order = loadOrderByToken(db, token);
+    if (!order) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+    if (order.status === 'cancelled' || order.status === 'expired') {
+      res.status(410).json({ error: 'Phiên chụp này đã bị hủy hoặc hết hạn.' });
+      return;
+    }
+
+    const luts = buildMobileFilmLuts(db, token);
+    res.json({ luts });
+  });
+
+  /**
+   * GET /api/mobile/session/:token/lut-thumb/:lutId
+   * Serves cached sample portrait thumbnail graded with the studio .cube LUT.
+   */
+  router.get('/session/:token/lut-thumb/:lutId', async (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const lutId = String(req.params.lutId ?? '').trim();
+    const order = loadOrderByToken(db, token);
+    if (!order) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+
+    const isOriginal = !lutId || lutId === 'lut_original' || lutId === 'original';
+    let cubeFileUrl: string | null = null;
+    if (!isOriginal) {
+      const row = db
+        .prepare(
+          'SELECT cube_file_url FROM color_presets WHERE id = ? AND is_active = 1 AND deleted_at IS NULL'
+        )
+        .get(lutId) as { cube_file_url: string } | undefined;
+      if (!row) {
+        res.status(404).json({ error: 'Bộ màu không tồn tại hoặc đã bị tắt.' });
+        return;
+      }
+      cubeFileUrl = row.cube_file_url;
+    }
+
+    try {
+      const buf = await renderLutPreviewBuffer({
+        presetId: isOriginal ? 'lut_original' : lutId,
+        cubeFileUrl,
+        mode: 'thumb',
+        intensity: 100,
+      });
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+    } catch {
+      res.status(500).json({ error: 'Không thể tạo ảnh mẫu màu Film.' });
+    }
+  });
+
+  /**
+   * GET /api/mobile/session/:token/photo-preview?photoId=...&lutId=...&intensity=0..100
+   * Lightweight real 3D .cube LUT preview applied to the customer's actual photo (<= 720px).
+   */
+  router.get('/session/:token/photo-preview', async (req, res) => {
+    const token = String(req.params.token ?? '').trim();
+    const photoId = String(req.query.photoId ?? '').trim();
+    const lutId = String(req.query.lutId ?? '').trim();
+    const intensityRaw = Number(req.query.intensity ?? 100);
+    const intensity = Number.isFinite(intensityRaw)
+      ? Math.max(0, Math.min(100, Math.round(intensityRaw)))
+      : 100;
+
+    const order = loadOrderByToken(db, token);
+    if (!order) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chụp.' });
+      return;
+    }
+    if (!photoId) {
+      res.status(400).json({ error: 'Thiếu mã ảnh.' });
+      return;
+    }
+
+    const orderId = String(order.id);
+    const diskPath = resolveMobilePhotoPreviewPath(db, orderId, photoId);
+    if (!diskPath) {
+      res.status(404).json({ error: 'Không tìm thấy ảnh trong phiên chụp.' });
+      return;
+    }
+
+    let cubeFileUrl: string | null = null;
+    let lutHash = 'orig';
+    if (lutId && lutId !== 'lut_original' && lutId !== 'original' && intensity > 0) {
+      const row = db
+        .prepare('SELECT cube_file_url FROM color_presets WHERE id = ? AND deleted_at IS NULL')
+        .get(lutId) as { cube_file_url: string } | undefined;
+      if (row?.cube_file_url) {
+        const meta = getCubeFileMeta(row.cube_file_url);
+        if (meta.diskPath) {
+          cubeFileUrl = row.cube_file_url;
+          lutHash = meta.hash;
+        }
+      }
+    }
+
+    const cacheKey = `${orderId}:${photoId}:${lutId || 'orig'}:${lutHash}:${intensity}`;
+    const cached = getCachedPhotoLutPreview(cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(cached);
+      return;
+    }
+
+    try {
+      const { data: rawRgba, info } = await sharp(diskPath)
+        .rotate()
+        .resize({ width: 720, height: 720, fit: 'inside', withoutEnlargement: true })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      if (cubeFileUrl && intensity > 0) {
+        const lut = getCachedLut(cubeFileUrl);
+        if (lut) {
+          applyCubeLutToRgba(rawRgba, lut, intensity / 100);
+        }
+      }
+
+      const outBuf = await sharp(rawRgba, {
+        raw: { width: info.width, height: info.height, channels: 4 },
+      })
+        .jpeg({ quality: 82, mozjpeg: true })
+        .toBuffer();
+
+      setCachedPhotoLutPreview(cacheKey, outBuf);
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(outBuf);
+    } catch {
+      res.status(500).json({ error: 'Không thể tạo bản xem trước màu Film.' });
+    }
   });
 
   /**
@@ -682,9 +1072,17 @@ export function createMobileRouter(db: DatabaseSync): Router {
     const jobId = existingJob?.id ?? generateId('pj');
     const outputFilename = `${jobId}_300dpi_${Date.now()}.png`;
 
-    // Build per-slot NonDestructiveEditConfig combining edits_per_photo + slot_transforms
+    // Build per-slot NonDestructiveEditConfig combining film LUT settings + edits_per_photo + slot_transforms
+    const filmMode = data.film_mode ?? 'all';
+    const frameLutId = data.frame_lut_id ?? null;
+    const frameLutIntensity = Math.max(
+      0,
+      Math.min(100, Number(data.frame_lut_intensity ?? 100))
+    );
+
     const editConfig: NonDestructiveEditConfig = {
       preset_id: 'lut_original',
+      lut_intensity: 100,
       apply_to_all: false,
       sliders: { brightness: 0, contrast: 0, temperature: 0, skin_smooth: 0, mirror: false },
       slots: validSlots.map((slot) => {
@@ -696,6 +1094,23 @@ export function createMobileRouter(db: DatabaseSync): Router {
           skin_smooth: photoEdit?.skin_smooth ?? 0,
           mirror: photoEdit?.mirror ?? false,
         });
+
+        let resolvedPresetId: string;
+        let resolvedIntensity: number;
+        if (filmMode === 'per_slot') {
+          resolvedPresetId = slot.lut_id || 'lut_original';
+          resolvedIntensity = Math.max(0, Math.min(100, Number(slot.lut_intensity ?? 100)));
+        } else if (frameLutId) {
+          resolvedPresetId = frameLutId;
+          resolvedIntensity = frameLutIntensity;
+        } else if (slot.lut_id) {
+          resolvedPresetId = slot.lut_id;
+          resolvedIntensity = Math.max(0, Math.min(100, Number(slot.lut_intensity ?? 100)));
+        } else {
+          resolvedPresetId = photoEdit?.preset_id ?? 'lut_original';
+          resolvedIntensity = 100;
+        }
+
         return {
           slot_id: slot.slot_id,
           photo_id: slot.photo_id,
@@ -704,7 +1119,8 @@ export function createMobileRouter(db: DatabaseSync): Router {
           offset_y: slot.offset_y,
           rotation: slot.rotation,
           mirror: Boolean(photoEdit?.mirror),
-          preset_id: photoEdit?.preset_id ?? 'lut_original',
+          preset_id: resolvedPresetId,
+          lut_intensity: resolvedIntensity,
           sliders,
         };
       }),

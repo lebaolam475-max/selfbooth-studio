@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
   Download,
+  Film,
   Frame as FrameIcon,
   Hand,
   ImagePlus,
@@ -22,16 +23,21 @@ import {
 import type {
   CustomerUploadedPhoto,
   Frame,
+  MobileFilmMode,
   MobileSessionResponse,
   MobileSlotTransform,
 } from '@selfbooth/shared';
-import { formatVnd } from '../../lib/api';
+import { formatVnd, mobileSessionApi } from '../../lib/api';
 
 interface MobileUploadFramePrintTabProps {
+  sessionToken: string;
   session: MobileSessionResponse;
   selectedFrame: Frame | null;
   slotTransforms: Record<string, MobileSlotTransform>;
   printCopies: number;
+  filmMode: MobileFilmMode;
+  frameLutId: string | null;
+  frameLutIntensity: number;
   uploading: boolean;
   uploadError: string | null;
   submitting: boolean;
@@ -42,16 +48,23 @@ interface MobileUploadFramePrintTabProps {
   onSelectFrame: (frameId: string) => void;
   onUpdateSlot: (slotId: string, patch: Partial<MobileSlotTransform>) => void;
   onChangeCopies: (copies: number) => void;
+  onChangeFilmMode: (mode: MobileFilmMode, activeSlotId: string | null) => void;
+  onChangeFrameLut: (lutId: string | null) => void;
+  onChangeFrameLutIntensity: (intensity: number) => void;
   onSubmitPrint: () => Promise<void>;
 }
 
 const MAX_CLIENT_FILE_BYTES = 20 * 1024 * 1024;
 
 export function MobileUploadFramePrintTab({
+  sessionToken,
   session,
   selectedFrame,
   slotTransforms,
   printCopies,
+  filmMode,
+  frameLutId,
+  frameLutIntensity,
   uploading,
   uploadError,
   submitting,
@@ -62,9 +75,17 @@ export function MobileUploadFramePrintTab({
   onSelectFrame,
   onUpdateSlot,
   onChangeCopies,
+  onChangeFilmMode,
+  onChangeFrameLut,
+  onChangeFrameLutIntensity,
   onSubmitPrint,
 }: MobileUploadFramePrintTabProps) {
   const { order, photos, customer_uploads, frames, print_jobs } = session;
+  const filmLuts = session.luts ?? [];
+  const hasStudioFilmLuts = useMemo(
+    () => filmLuts.some((item) => item.id !== null),
+    [filmLuts]
+  );
   const isPrinted = order.status === 'printed';
   const isWaitingPrint = order.status === 'waiting_print';
   const latestJob = print_jobs[0] ?? null;
@@ -128,6 +149,55 @@ export function MobileUploadFramePrintTab({
   const activeSlotTransform = effectiveActiveSlotId
     ? slotTransforms[effectiveActiveSlotId] ?? null
     : null;
+
+  const currentLutId =
+    filmMode === 'per_slot'
+      ? (activeSlotTransform?.lut_id ?? null)
+      : frameLutId;
+  const currentLutIntensity =
+    filmMode === 'per_slot'
+      ? (activeSlotTransform?.lut_intensity ?? 100)
+      : frameLutIntensity;
+
+  // Debounce intensity updates slightly so dragging the slider stays butter-smooth on mobile
+  const [debouncedFrameIntensity, setDebouncedFrameIntensity] = useState(frameLutIntensity);
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedFrameIntensity(frameLutIntensity), 120);
+    return () => clearTimeout(t);
+  }, [frameLutIntensity]);
+
+  const [debouncedSlotIntensity, setDebouncedSlotIntensity] = useState(currentLutIntensity);
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSlotIntensity(currentLutIntensity), 120);
+    return () => clearTimeout(t);
+  }, [currentLutIntensity]);
+
+  const activeSlotIndex = selectedFrame
+    ? selectedFrame.slots.findIndex((s) => s.id === effectiveActiveSlotId)
+    : -1;
+
+  function handleSelectFilmLut(lutId: string | null) {
+    if (isPrinted) return;
+    if (filmMode === 'per_slot' && effectiveActiveSlotId) {
+      const curIntensity = activeSlotTransform?.lut_intensity ?? 100;
+      onUpdateSlot(effectiveActiveSlotId, {
+        lut_id: lutId,
+        lut_intensity: lutId && curIntensity <= 0 ? 100 : curIntensity,
+      });
+    } else {
+      onChangeFrameLut(lutId);
+    }
+  }
+
+  function handleChangeFilmIntensity(val: number) {
+    if (isPrinted) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(val)));
+    if (filmMode === 'per_slot' && effectiveActiveSlotId) {
+      onUpdateSlot(effectiveActiveSlotId, { lut_intensity: clamped });
+    } else {
+      onChangeFrameLutIntensity(clamped);
+    }
+  }
 
   const includedPrints = order.included_prints || 2;
   const extraPrintUnit = order.extra_print_fee ?? 25000;
@@ -382,6 +452,23 @@ export function MobileUploadFramePrintTab({
                 {selectedFrame.slots.map((slot) => {
                   const tr = slotTransforms[slot.id];
                   const img = tr?.photo_id ? photoLookup.get(tr.photo_id) : undefined;
+                  const slotLutId =
+                    filmMode === 'per_slot' ? (tr?.lut_id ?? null) : frameLutId;
+                  const rawSlotIntensity =
+                    filmMode === 'per_slot'
+                      ? (slot.id === effectiveActiveSlotId
+                          ? debouncedSlotIntensity
+                          : (tr?.lut_intensity ?? 100))
+                      : debouncedFrameIntensity;
+                  const previewSrc =
+                    img && slotLutId && rawSlotIntensity > 0
+                      ? mobileSessionApi.getPhotoLutPreviewUrl(
+                          sessionToken,
+                          img.id,
+                          slotLutId,
+                          rawSlotIntensity
+                        )
+                      : img?.thumb_url;
 
                   return (
                     <div
@@ -394,7 +481,7 @@ export function MobileUploadFramePrintTab({
                       }}
                       className="absolute overflow-hidden bg-zinc-200"
                     >
-                      {img && tr && (
+                      {img && tr && previewSrc && (
                         <div
                           style={{
                             transform: `translate(${tr.offset_x * 0.5}%, ${tr.offset_y * 0.5}%) scale(${tr.zoom}) rotate(${tr.rotation}deg)`,
@@ -402,7 +489,7 @@ export function MobileUploadFramePrintTab({
                           className="w-full h-full relative pointer-events-none"
                         >
                           <img
-                            src={img.thumb_url}
+                            src={previewSrc}
                             alt=""
                             draggable={false}
                             className="w-full h-full object-cover"
@@ -496,6 +583,100 @@ export function MobileUploadFramePrintTab({
                   <RotateCcw className="w-3 h-3" />
                 </button>
               </div>
+
+              {/* Studio Film 3D LUT Selector (Optional — auto-hidden when studio has no enabled .cube LUTs) */}
+              {hasStudioFilmLuts && (
+                <div className="bg-white border-[1.5px] border-[#18181B] rounded-xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-[#18181B] flex items-center gap-1">
+                      <Film className="w-3.5 h-3.5 text-[#FF5A79]" />
+                      Màu Film của Studio (Tùy chọn)
+                    </span>
+                    {filmMode === 'per_slot' && activeSlotIndex >= 0 && (
+                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-[#FFE4EC] border border-[#18181B] text-[#18181B]">
+                        Ô #{activeSlotIndex + 1}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Horizontal 1-hand scrollable LUT cards */}
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {filmLuts.map((lut) => {
+                      const isSelected = currentLutId === lut.id;
+                      return (
+                        <button
+                          key={lut.id ?? 'original'}
+                          type="button"
+                          onClick={() => handleSelectFilmLut(lut.id)}
+                          className={`shrink-0 w-[68px] rounded-lg border-[1.5px] p-1 text-center cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'border-[#FF2E63] bg-[#FFE066] ring-1 ring-[#FF2E63]'
+                              : 'border-[#18181B] bg-[#FFFDF9]'
+                          }`}
+                        >
+                          <div className="w-full h-12 rounded overflow-hidden bg-zinc-100 border border-[#18181B]/30">
+                            <img
+                              src={lut.thumbnail_url}
+                              alt={lut.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="text-[10px] font-black text-[#18181B] truncate mt-1">
+                            {lut.name}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Intensity Slider + Scope Toggle (shown when a Film LUT is selected or in per-slot mode) */}
+                  {(currentLutId !== null || filmMode === 'per_slot') && (
+                    <div className="space-y-2 pt-1 border-t border-zinc-200">
+                      {currentLutId !== null && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-black text-zinc-700 shrink-0">
+                            Độ đậm Film
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={currentLutIntensity}
+                            onChange={(e) => handleChangeFilmIntensity(Number(e.target.value))}
+                            className="flex-1 accent-[#FF2E63]"
+                          />
+                          <span className="text-[11px] font-black text-[#18181B] w-9 text-right shrink-0">
+                            {currentLutIntensity}%
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onChangeFilmMode('all', effectiveActiveSlotId)}
+                          className={`px-2 py-1 rounded-lg border-[1.5px] border-[#18181B] text-[10px] font-black cursor-pointer ${
+                            filmMode === 'all' ? 'bg-[#FFE066]' : 'bg-white text-zinc-700'
+                          }`}
+                        >
+                          Áp cả khung
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeFilmMode('per_slot', effectiveActiveSlotId)}
+                          className={`px-2 py-1 rounded-lg border-[1.5px] border-[#18181B] text-[10px] font-black cursor-pointer ${
+                            filmMode === 'per_slot' ? 'bg-[#FFE4EC]' : 'bg-white text-zinc-700'
+                          }`}
+                        >
+                          Chỉ ô đang chọn
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* 2 Flexible Photo Sources Switcher */}
               <div className="space-y-2">

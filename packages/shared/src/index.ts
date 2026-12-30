@@ -179,6 +179,13 @@ export interface Studio {
   telegram_chat_id?: string | null;
   telegram_bot_token?: string | null;
   telegram_bot_token_configured?: boolean;
+  album_theme?: AlbumThemePreset;
+  album_cover_url?: string | null;
+  album_title_template?: string;
+  album_music_enabled?: number | boolean;
+  album_enable_slideshow?: number | boolean;
+  album_enable_interactions?: number | boolean;
+  album_enable_share?: number | boolean;
 }
 
 export interface DriveStatusResponse {
@@ -640,11 +647,13 @@ export interface NonDestructiveSlotEdit {
   rotation: number;
   mirror?: boolean;
   preset_id?: string;
+  lut_intensity?: number; // 0 to 100
   sliders?: NonDestructiveSliders;
 }
 
 export interface NonDestructiveEditConfig {
   preset_id: string;
+  lut_intensity?: number; // 0 to 100
   apply_to_all: boolean;
   sliders: NonDestructiveSliders;
   slots: NonDestructiveSlotEdit[];
@@ -659,6 +668,17 @@ export interface MobilePhotoEdit {
   mirror: boolean;
 }
 
+export type MobileFilmMode = 'all' | 'per_slot';
+
+export interface MobileFilmLutItem {
+  id: string | null;
+  name: string;
+  thumbnail_url: string;
+  is_default: boolean;
+  badge_color?: string;
+  preview_css_filter?: string;
+}
+
 export interface MobileSlotTransform {
   slot_id: string;
   photo_id: string;
@@ -666,6 +686,8 @@ export interface MobileSlotTransform {
   offset_x: number;
   offset_y: number;
   rotation: number;
+  lut_id?: string | null;
+  lut_intensity?: number; // 0 to 100
 }
 
 export interface MobileSubmitPrintPayload {
@@ -674,6 +696,9 @@ export interface MobileSubmitPrintPayload {
   frame_id: string;
   slot_transforms: MobileSlotTransform[];
   print_copies: number;
+  film_mode?: MobileFilmMode;
+  frame_lut_id?: string | null;
+  frame_lut_intensity?: number; // 0 to 100
 }
 
 export type MobileSessionPhase = 'shooting' | 'editing' | 'waiting_print' | 'printed';
@@ -702,6 +727,45 @@ export interface MobileDriveSyncInfo {
   is_syncing: boolean;
 }
 
+export type AlbumThemePreset = 'default' | 'new_year' | 'christmas' | 'valentine' | 'none';
+
+export interface AlbumTrack {
+  id: string;
+  studio_id: string;
+  title: string;
+  artist: string;
+  file_url: string;
+  size_bytes: number;
+  is_default: number;
+  created_at: string;
+}
+
+export interface AlbumThemeConfig {
+  album_theme: AlbumThemePreset;
+  album_cover_url: string | null;
+  album_title_template: string;
+  album_music_enabled: boolean;
+  album_enable_slideshow: boolean;
+  album_enable_interactions: boolean;
+  album_enable_share: boolean;
+  default_track: AlbumTrack | null;
+}
+
+export interface AlbumMessage {
+  id: string;
+  order_id: string;
+  author_name: string;
+  content: string;
+  created_at: string;
+}
+
+export interface AlbumEngagement {
+  view_count: number;
+  heart_count: number;
+  message_count: number;
+  messages: AlbumMessage[];
+}
+
 export interface MobileSessionResponse {
   order: Order & { extra_print_fee?: number; selectable_photos?: number };
   studio: {
@@ -721,12 +785,15 @@ export interface MobileSessionResponse {
   drive_sync: MobileDriveSyncInfo;
   frames: Frame[];
   presets: ColorPreset[];
+  luts?: MobileFilmLutItem[];
   print_jobs: PrintJob[];
   saved_edit: MobileSubmitPrintPayload | null;
   album: {
     expiry_days: number;
     expires_at: string;
   };
+  album_theme: AlbumThemeConfig;
+  album_engagement: AlbumEngagement;
 }
 
 export interface PrintRequestNotification {

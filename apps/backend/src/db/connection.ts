@@ -16,6 +16,9 @@ export const PHOTOS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'photos');
 export const RENDERS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'renders');
 export const LUTS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'luts');
 export const LUT_PREVIEW_CACHE_DIR = path.join(LUTS_UPLOAD_DIR, '_cache');
+export const ALBUM_ASSETS_DIR = path.join(UPLOADS_DIR, 'album');
+export const ALBUM_COVERS_DIR = path.join(ALBUM_ASSETS_DIR, 'covers');
+export const ALBUM_MUSIC_DIR = path.join(ALBUM_ASSETS_DIR, 'music');
 export const STORAGE_ORDERS_DIR = process.env.SELFBOOTH_STORAGE_ORDERS_DIR
   ? path.resolve(process.env.SELFBOOTH_STORAGE_ORDERS_DIR)
   : path.resolve(__dirname, '../../../../Storage/Orders');
@@ -27,6 +30,8 @@ export function ensureDataDirs(): void {
   fs.mkdirSync(RENDERS_UPLOAD_DIR, { recursive: true });
   fs.mkdirSync(LUTS_UPLOAD_DIR, { recursive: true });
   fs.mkdirSync(LUT_PREVIEW_CACHE_DIR, { recursive: true });
+  fs.mkdirSync(ALBUM_COVERS_DIR, { recursive: true });
+  fs.mkdirSync(ALBUM_MUSIC_DIR, { recursive: true });
   fs.mkdirSync(STORAGE_ORDERS_DIR, { recursive: true });
 }
 
@@ -113,6 +118,29 @@ export function createDatabase(dbPath?: string): DatabaseSync {
     if (hasOriginalLut) {
       db.exec(`UPDATE studios SET default_luts_initialized = 1;`);
     }
+  }
+  if (!studioCols.includes('album_theme')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN album_theme TEXT NOT NULL DEFAULT 'new_year';`);
+  }
+  if (!studioCols.includes('album_cover_url')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN album_cover_url TEXT;`);
+  }
+  if (!studioCols.includes('album_title_template')) {
+    db.exec(
+      `ALTER TABLE studios ADD COLUMN album_title_template TEXT NOT NULL DEFAULT 'Những mảnh ghép xinh xẻo ngày {DD/MM} tại {studioName}';`
+    );
+  }
+  if (!studioCols.includes('album_music_enabled')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN album_music_enabled INTEGER NOT NULL DEFAULT 1;`);
+  }
+  if (!studioCols.includes('album_enable_slideshow')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN album_enable_slideshow INTEGER NOT NULL DEFAULT 1;`);
+  }
+  if (!studioCols.includes('album_enable_interactions')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN album_enable_interactions INTEGER NOT NULL DEFAULT 1;`);
+  }
+  if (!studioCols.includes('album_enable_share')) {
+    db.exec(`ALTER TABLE studios ADD COLUMN album_enable_share INTEGER NOT NULL DEFAULT 1;`);
   }
 
   // Migrate any legacy staff accounts from users table into staff_members
@@ -395,8 +423,16 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   if (!latestOrderCols.includes('drive_folder_url')) {
     db.exec(`ALTER TABLE orders ADD COLUMN drive_folder_url TEXT;`);
   }
+  if (!latestOrderCols.includes('album_view_count')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN album_view_count INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!latestOrderCols.includes('album_heart_count')) {
+    db.exec(`ALTER TABLE orders ADD COLUMN album_heart_count INTEGER NOT NULL DEFAULT 0;`);
+  }
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_customer_uploads_order ON customer_uploads(order_id);
+    CREATE INDEX IF NOT EXISTS idx_album_messages_order ON album_messages(order_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_album_tracks_studio ON album_tracks(studio_id, is_default DESC, created_at DESC);
   `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_orders_shift ON orders(shift_id);

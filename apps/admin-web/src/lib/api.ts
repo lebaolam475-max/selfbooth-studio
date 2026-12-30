@@ -1,4 +1,7 @@
 import type {
+  AlbumThemeConfig,
+  AlbumThemePreset,
+  AlbumTrack,
   AuthMeResponse,
   AuthStatusResponse,
   AuthUser,
@@ -132,6 +135,61 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
     }),
+
+  // Customer Album Theme & Music (.mp3) — OWNER only
+  getAlbumConfig: () =>
+    request<{ config: AlbumThemeConfig; tracks: AlbumTrack[] }>('/studio/album-config'),
+  updateAlbumConfig: (payload: {
+    album_theme?: AlbumThemePreset;
+    album_title_template?: string;
+    album_music_enabled?: boolean;
+    album_enable_slideshow?: boolean;
+    album_enable_interactions?: boolean;
+    album_enable_share?: boolean;
+  }) =>
+    request<{ config: AlbumThemeConfig; tracks: AlbumTrack[]; studio: Studio }>(
+      '/studio/album-config',
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+  uploadAlbumCover: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ config: AlbumThemeConfig; tracks: AlbumTrack[]; studio: Studio }>(
+      '/studio/album-cover',
+      { method: 'POST', body: form }
+    );
+  },
+  deleteAlbumCover: () =>
+    request<{ config: AlbumThemeConfig; tracks: AlbumTrack[]; studio: Studio }>(
+      '/studio/album-cover',
+      { method: 'DELETE' }
+    ),
+  uploadAlbumTrack: (payload: {
+    file: File;
+    title: string;
+    artist?: string;
+    is_default?: boolean;
+  }) => {
+    const form = new FormData();
+    form.append('file', payload.file);
+    form.append('title', payload.title);
+    if (payload.artist) form.append('artist', payload.artist);
+    if (payload.is_default) form.append('is_default', 'true');
+    return request<{ track: AlbumTrack; config: AlbumThemeConfig; tracks: AlbumTrack[] }>(
+      '/studio/album-tracks',
+      { method: 'POST', body: form }
+    );
+  },
+  setDefaultAlbumTrack: (id: string) =>
+    request<{ config: AlbumThemeConfig; tracks: AlbumTrack[] }>(
+      `/studio/album-tracks/${encodeURIComponent(id)}/default`,
+      { method: 'PATCH' }
+    ),
+  deleteAlbumTrack: (id: string) =>
+    request<{ ok: boolean; config: AlbumThemeConfig; tracks: AlbumTrack[] }>(
+      `/studio/album-tracks/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
   addStaff: (payload: { name: string; email?: string; pin?: string; role: 'owner' | 'staff' }) =>
     request<{ user: StaffUser }>('/studio/staff', { method: 'POST', body: JSON.stringify(payload) }),
   updateStaff: (

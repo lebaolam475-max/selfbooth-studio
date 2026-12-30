@@ -180,27 +180,27 @@ export function MobileDownloadDriveTab({
   }
 
   return (
-    <div className="p-4 space-y-4 pb-32">
+    <div className="p-4 space-y-4 pb-32 bg-gradient-to-b from-[#161532] via-[#1C1A3B] to-[#14132C] min-h-[60dvh] text-white">
       {/* Compact Guidance Tip */}
-      <div className="neo-card-sm bg-[#FFF8E7] px-3.5 py-2.5 flex items-start gap-2">
-        <Sparkles className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-        <p className="text-xs font-bold text-[#18181B] leading-relaxed">
+      <div className="rounded-2xl bg-white/8 backdrop-blur-sm border border-white/15 px-3.5 py-2.5 flex items-start gap-2">
+        <Sparkles className="w-4 h-4 text-[#F9DD73] shrink-0 mt-0.5" />
+        <p className="text-xs font-semibold text-indigo-100 leading-relaxed">
           Bạn có thể tải ảnh về tự chỉnh bằng app yêu thích, sau đó chuyển sang bước 2 để tải ảnh lên khung và gửi in.
         </p>
       </div>
 
       {/* Prominent Google Drive Card */}
-      <section className="neo-card bg-[#E6FBF0] p-4 space-y-3">
+      <section className="rounded-2xl bg-[#1F2442]/95 border border-emerald-400/35 p-4 space-y-3 shadow-lg">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-white border-2 border-[#18181B] flex items-center justify-center shrink-0">
-              <Cloud className="w-5 h-5 text-emerald-700" />
+            <div className="w-10 h-10 rounded-xl bg-emerald-400/15 border border-emerald-300/40 flex items-center justify-center shrink-0">
+              <Cloud className="w-5 h-5 text-emerald-300" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-xs font-black uppercase text-[#18181B]">
+              <h2 className="text-xs font-black uppercase text-emerald-200">
                 Link Google Drive (Toàn bộ ảnh gốc)
               </h2>
-              <p className="text-[11px] font-bold text-zinc-700 mt-0.5">
+              <p className="text-[11px] font-semibold text-indigo-100/80 mt-0.5">
                 {driveSync.is_syncing
                   ? `Đang đồng bộ lên Drive: ${driveSync.synced_photos}/${driveSync.total_photos} ảnh...`
                   : syncDone
@@ -215,20 +215,20 @@ export function MobileDownloadDriveTab({
           </div>
 
           {driveSync.is_syncing && (
-            <Loader2 className="w-4 h-4 text-emerald-700 animate-spin shrink-0 mt-1" />
+            <Loader2 className="w-4 h-4 text-emerald-300 animate-spin shrink-0 mt-1" />
           )}
         </div>
 
         {/* Live Sync Progress Bar */}
         {driveSync.connected && driveSync.total_photos > 0 && (driveSync.is_syncing || !syncDone) && (
           <div className="space-y-1">
-            <div className="w-full h-2.5 rounded-full bg-white border-[1.5px] border-[#18181B] overflow-hidden">
+            <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
               <div
-                className="h-full bg-emerald-500 transition-all duration-500"
+                className="h-full bg-emerald-400 transition-all duration-500"
                 style={{ width: `${Math.max(8, syncPct)}%` }}
               />
             </div>
-            <div className="flex justify-between text-[10px] font-extrabold text-emerald-900">
+            <div className="flex justify-between text-[10px] font-bold text-emerald-200">
               <span>Đang đồng bộ tự động (tự cập nhật)...</span>
               <span>
                 {driveSync.synced_photos}/{driveSync.total_photos} ảnh ({syncPct}%)
@@ -244,7 +244,7 @@ export function MobileDownloadDriveTab({
               href={driveSync.folder_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="neo-btn bg-[#FFE066] py-2.5 px-3 text-xs flex items-center justify-center gap-1.5 no-underline text-[#18181B]"
+              className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-xs font-black flex items-center justify-center gap-1.5 no-underline text-[#18181B]"
             >
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
               <span>Mở Google Drive</span>
@@ -252,11 +252,11 @@ export function MobileDownloadDriveTab({
             <button
               type="button"
               onClick={handleCopyDriveLink}
-              className="neo-btn bg-white py-2.5 px-3 text-xs flex items-center justify-center gap-1.5 text-[#18181B]"
+              className="py-2.5 px-3 rounded-xl bg-white/12 hover:bg-white/20 border border-white/20 text-xs font-bold flex items-center justify-center gap-1.5 text-white cursor-pointer"
             >
               {copiedDrive ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                   <span>Đã sao chép!</span>
                 </>
               ) : (
@@ -268,7 +268,7 @@ export function MobileDownloadDriveTab({
             </button>
           </div>
         ) : (
-          <div className="rounded-xl bg-white/80 border border-[#18181B] px-3 py-2 text-[11px] font-semibold text-zinc-700">
+          <div className="rounded-xl bg-white/8 border border-white/15 px-3 py-2 text-[11px] font-medium text-indigo-100/80">
             {driveSync.connected && driveSync.mode === 'google_oauth'
               ? 'Đang tạo thư mục Google Drive riêng cho đơn hàng, link sẽ tự hiển thị sau vài giây...'
               : 'Studio chưa bật liên kết Google Drive Online — bạn có thể tải trực tiếp toàn bộ ảnh gốc chất lượng cao ngay bên dưới.'}
@@ -278,34 +278,39 @@ export function MobileDownloadDriveTab({
 
       {/* Gallery Header + Batch Download Controls */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-xs font-black uppercase text-[#18181B]">
-            Ảnh vừa chụp ({photos.length} tấm)
+        {/* Centered Festive Section Divider */}
+        <div className="flex items-center gap-3 pt-1">
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-white/30 to-white/20" />
+          <h2 className="text-xs font-black uppercase tracking-[0.14em] text-white shrink-0">
+            KHOẢNH KHẮC ({photos.length})
           </h2>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={allSelected ? onClearSelectedPhotos : onSelectAllPhotos}
-              className="neo-btn bg-white px-2.5 py-1 text-[11px] flex items-center gap-1"
-            >
-              {allSelected ? (
-                <>
-                  <Square className="w-3.5 h-3.5" /> Bỏ chọn
-                </>
-              ) : (
-                <>
-                  <CheckSquare className="w-3.5 h-3.5" /> Chọn tất cả
-                </>
-              )}
-            </button>
-            <a
-              href={mobileSessionApi.getZipDownloadUrl(order.id)}
-              download
-              className="neo-btn bg-[#FFF8E7] px-2.5 py-1 text-[11px] flex items-center gap-1 no-underline text-[#18181B]"
-            >
-              <FolderArchive className="w-3.5 h-3.5" /> .ZIP
-            </a>
-          </div>
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-white/30 to-white/20" />
+        </div>
+
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={allSelected ? onClearSelectedPhotos : onSelectAllPhotos}
+            className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/18 border border-white/20 text-[11px] font-bold text-white flex items-center gap-1.5 cursor-pointer"
+          >
+            {allSelected ? (
+              <>
+                <Square className="w-3.5 h-3.5" /> Bỏ chọn tất cả
+              </>
+            ) : (
+              <>
+                <CheckSquare className="w-3.5 h-3.5 text-[#F9DD73]" /> Chọn tất cả
+              </>
+            )}
+          </button>
+
+          <a
+            href={mobileSessionApi.getZipDownloadUrl(order.id)}
+            download
+            className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/18 border border-white/20 text-[11px] font-bold flex items-center gap-1.5 no-underline text-[#F9DD73]"
+          >
+            <FolderArchive className="w-3.5 h-3.5" /> Tải file .ZIP
+          </a>
         </div>
 
         {/* Batch Download Button */}
@@ -313,7 +318,7 @@ export function MobileDownloadDriveTab({
           type="button"
           disabled={downloadingBatch || photos.length === 0}
           onClick={handleDownloadSelected}
-          className="neo-btn w-full bg-[#FFE066] py-3 px-4 text-xs sm:text-sm flex items-center justify-center gap-2"
+          className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#F9DD73] to-[#EEBE43] text-[#18181B] font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_4px_14px_rgba(244,208,88,0.28)] cursor-pointer disabled:opacity-50"
         >
           {downloadingBatch ? (
             <Loader2 className="w-4 h-4 animate-spin" />
@@ -330,7 +335,7 @@ export function MobileDownloadDriveTab({
         </button>
 
         {/* Photo Grid */}
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-2 gap-3">
           {photos.map((photo, idx) => {
             const photoNumber = photos.length - idx;
             const isSelected = selectedPhotoIds.includes(photo.id);
@@ -339,14 +344,14 @@ export function MobileDownloadDriveTab({
             return (
               <div
                 key={photo.id}
-                className={`neo-card-sm bg-white overflow-hidden flex flex-col transition-transform ${
-                  isSelected ? 'ring-2 ring-[#FF2E63]' : ''
+                className={`rounded-2xl bg-white p-1 overflow-hidden flex flex-col shadow-xl transition-transform ${
+                  isSelected ? 'ring-2 ring-[#F9DD73]' : 'ring-1 ring-white/20'
                 }`}
               >
                 <button
                   type="button"
                   onClick={() => onToggleSelectPhoto(photo.id)}
-                  className="relative aspect-[4/5] bg-zinc-100 w-full overflow-hidden cursor-pointer block"
+                  className="relative aspect-[4/5] bg-zinc-900 w-full rounded-xl overflow-hidden cursor-pointer block"
                 >
                   <img
                     src={photo.thumb_url || photo.file_url}
@@ -354,12 +359,14 @@ export function MobileDownloadDriveTab({
                     loading="lazy"
                     className="w-full h-full object-cover"
                   />
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-black">
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-white text-[10px] font-black">
                     #{String(photoNumber).padStart(2, '0')}
                   </span>
                   <span
-                    className={`absolute top-1.5 right-1.5 w-6 h-6 rounded-md border-[1.5px] border-[#18181B] flex items-center justify-center ${
-                      isSelected ? 'bg-[#FFE066] text-[#18181B]' : 'bg-white/90 text-zinc-400'
+                    className={`absolute top-1.5 right-1.5 w-6 h-6 rounded-full border-[1.5px] flex items-center justify-center ${
+                      isSelected
+                        ? 'bg-[#F9DD73] border-[#18181B] text-[#18181B]'
+                        : 'bg-black/45 border-white/70 text-white/70'
                     }`}
                   >
                     {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
@@ -370,7 +377,7 @@ export function MobileDownloadDriveTab({
                   type="button"
                   disabled={isDownloading}
                   onClick={() => handleDownloadSingle(photo, photoNumber)}
-                  className="w-full py-2 px-2 text-xs font-black bg-white hover:bg-[#FFE066] border-t-[1.5px] border-[#18181B] text-[#18181B] flex items-center justify-center gap-1 cursor-pointer"
+                  className="w-full py-2 px-2 mt-1 rounded-xl text-xs font-black bg-[#18182B] hover:bg-[#252447] text-[#F9DD73] flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {isDownloading ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -386,11 +393,11 @@ export function MobileDownloadDriveTab({
       </section>
 
       {/* Bottom Sticky CTA to Step 2 */}
-      <div className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] bg-[#FFFDF9] border-t-2 border-[#18181B] px-4 py-3 z-30">
+      <div className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] bg-[#14132C]/95 backdrop-blur-md border-t border-white/15 px-4 py-3 z-30">
         <button
           type="button"
           onClick={onGoToFrameTab}
-          className="neo-btn w-full bg-[#FF9AA2] py-3 px-4 text-sm flex items-center justify-center gap-2"
+          className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#FF9AA2] to-[#F472B6] text-[#18181B] font-black text-sm flex items-center justify-center gap-2 shadow-[0_4px_14px_rgba(244,114,182,0.3)] cursor-pointer"
         >
           <span>Chuyển sang Bước 2: Tải ảnh lên khung &amp; In</span>
           <ArrowRight className="w-4 h-4" />

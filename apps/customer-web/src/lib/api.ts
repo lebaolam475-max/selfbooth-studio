@@ -1,8 +1,11 @@
 import type {
+  AlbumEngagement,
+  AlbumMessage,
   ColorPreset,
   CustomerOrderDetail,
   CustomerUploadedPhoto,
   Frame,
+  MobileFilmLutItem,
   MobileSessionResponse,
   MobileSubmitPrintPayload,
   NonDestructiveEditConfig,
@@ -101,6 +104,19 @@ export const mobileSessionApi = {
   getSession: (token: string) =>
     req<MobileSessionResponse>(`/mobile/session/${encodeURIComponent(token)}`),
 
+  getLuts: (token: string) =>
+    req<{ luts: MobileFilmLutItem[] }>(`/mobile/session/${encodeURIComponent(token)}/luts`),
+
+  getPhotoLutPreviewUrl: (
+    token: string,
+    photoId: string,
+    lutId: string,
+    intensity: number
+  ) =>
+    `${API_BASE}/mobile/session/${encodeURIComponent(token)}/photo-preview?photoId=${encodeURIComponent(
+      photoId
+    )}&lutId=${encodeURIComponent(lutId)}&intensity=${Math.max(0, Math.min(100, Math.round(intensity)))}`,
+
   uploadEditedPhotos: async (
     token: string,
     files: File[]
@@ -150,6 +166,24 @@ export const mobileSessionApi = {
     }),
 
   getZipDownloadUrl: (orderId: string) => `${API_BASE}/photos/order/${orderId}/download-zip`,
+
+  recordAlbumView: (token: string) =>
+    req<{ ok: boolean; view_count: number }>(
+      `/mobile/session/${encodeURIComponent(token)}/view`,
+      { method: 'POST' }
+    ),
+
+  toggleAlbumHeart: (token: string, action: 'add' | 'remove') =>
+    req<{ ok: boolean; heart_count: number }>(
+      `/mobile/session/${encodeURIComponent(token)}/heart`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    ),
+
+  postAlbumMessage: (token: string, payload: { author_name?: string; content: string }) =>
+    req<{ ok: boolean; message: AlbumMessage; engagement: AlbumEngagement }>(
+      `/mobile/session/${encodeURIComponent(token)}/messages`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 };
 
 export function formatVnd(amount: number): string {

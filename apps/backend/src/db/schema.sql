@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS studios (
   telegram_bot_token TEXT,
   telegram_chat_id TEXT,
   default_luts_initialized INTEGER NOT NULL DEFAULT 0,
+  album_theme TEXT NOT NULL DEFAULT 'new_year',
+  album_cover_url TEXT,
+  album_title_template TEXT NOT NULL DEFAULT 'Những mảnh ghép xinh xẻo ngày {DD/MM} tại {studioName}',
+  album_music_enabled INTEGER NOT NULL DEFAULT 1,
+  album_enable_slideshow INTEGER NOT NULL DEFAULT 1,
+  album_enable_interactions INTEGER NOT NULL DEFAULT 1,
+  album_enable_share INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -248,6 +255,8 @@ CREATE TABLE IF NOT EXISTS orders (
   previous_pin_status TEXT,
   shift_id TEXT REFERENCES shifts(id) ON DELETE SET NULL,
   staff_id TEXT REFERENCES staff_members(id) ON DELETE SET NULL,
+  album_view_count INTEGER NOT NULL DEFAULT 0,
+  album_heart_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -337,6 +346,26 @@ CREATE TABLE IF NOT EXISTS color_presets (
   original_filename TEXT,
   lut_size INTEGER,
   deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS album_tracks (
+  id TEXT PRIMARY KEY,
+  studio_id TEXT NOT NULL DEFAULT 'studio_main' REFERENCES studios(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL DEFAULT '',
+  file_url TEXT NOT NULL,
+  disk_path TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS album_messages (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  author_name TEXT NOT NULL DEFAULT 'Khách ghé thăm',
+  content TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
