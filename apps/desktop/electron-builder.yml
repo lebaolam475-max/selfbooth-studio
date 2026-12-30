@@ -1,0 +1,44 @@
+appId: com.selfbooth.studio
+productName: Selfbooth Studio
+copyright: Copyright © 2026 Selfbooth Studio
+
+directories:
+  app: apps/desktop
+  output: release
+  buildResources: apps/desktop/assets
+
+asar: true
+
+files:
+  - src/**/*
+  - assets/**/*
+  - package.json
+  - "!stage-backend/**"
+  - "!scripts/**"
+  - "!tsconfig.backend.json"
+  - "!electron-builder.yml"
+
+extraResources:
+  - from: apps/desktop/stage-backend
+    to: backend
+
+win:
+  icon: apps/desktop/assets/icon.ico
+  artifactName: Selfbooth-Studio-Setup-${version}.exe
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Selfbooth Studio
+  installerIcon: apps/desktop/assets/icon.ico
+  uninstallerIcon: apps/desktop/assets/icon.ico
+  uninstallDisplayName: Selfbooth Studio
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

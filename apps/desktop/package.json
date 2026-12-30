@@ -1,0 +1,9 @@
+{
+  "name": "selfbooth-studio",
+  "productName": "Selfbooth Studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Selfbooth Studio Desktop Application (Counter Server + Staff, Owner Admin, Kiosk Room)",
+  "author": "Selfbooth Studio",
+  "main": "src/main.cjs"
+}

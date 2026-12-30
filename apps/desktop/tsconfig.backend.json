@@ -1,0 +1,12 @@
+{
+  "extends": "../backend/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "./stage-backend/apps/backend/dist",
+    "rootDir": "../backend/src",
+    "sourceMap": false,
+    "declaration": false
+  },
+  "include": ["../backend/src/**/*.ts"],
+  "exclude": ["../backend/src/tests/**/*.ts"]
+}

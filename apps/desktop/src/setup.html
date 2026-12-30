@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Selfbooth Studio · Thiết lập chế độ</title>
+  <style>
+    :root {
+      --bg: #FFF9EB;
+      --ink: #18181B;
+      --yellow: #FFE66D;
+      --pink: #FF8FAB;
+      --mint: #72EFDD;
+      --lavender: #C4B5FD;
+      --sky: #74C0FC;
+      --white: #FFFFFF;
+      --danger: #FF5D73;
+      --ok: #22C55E;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background-image: radial-gradient(#18181B22 1.2px, transparent 1.2px);
+      background-size: 20px 20px;
+      user-select: none;
+    }
+
+    .shell {
+      width: 100%;
+      max-width: 880px;
+      background: var(--white);
+      border: 3px solid var(--ink);
+      border-radius: 24px;
+      box-shadow: 8px 8px 0 var(--ink);
+      padding: 28px 30px;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 22px;
+      padding-bottom: 18px;
+      border-bottom: 2.5px dashed #18181B33;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo-badge {
+      width: 54px;
+      height: 54px;
+      border-radius: 16px;
+      background: var(--yellow);
+      border: 3px solid var(--ink);
+      box-shadow: 4px 4px 0 var(--ink);
+      display: grid;
+      place-items: center;
+      font-size: 26px;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      font-size: 13px;
+      color: #52525B;
+      margin-top: 2px;
+      font-weight: 600;
+    }
+
+    .badge-ver {
+      background: var(--lavender);
+      border: 2.5px solid var(--ink);
+      box-shadow: 3px 3px 0 var(--ink);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+
+    .section-label {
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #3F3F46;
+      margin-bottom: 12px;
+    }
+
+    .modes-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .mode-card {
+      position: relative;
+      text-align: left;
+      background: var(--white);
+      border: 3px solid var(--ink);
+      border-radius: 18px;
+      padding: 18px 16px;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+      box-shadow: 4px 4px 0 var(--ink);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mode-card:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 var(--ink);
+    }
+
+    .mode-card.active[data-mode="counter"] {
+      background: #FFF3B0;
+    }
+
+    .mode-card.active[data-mode="admin"] {
+      background: #E9D5FF;
+    }
+
+    .mode-card.active[data-mode="kiosk"] {
+      background: #CCFBF1;
+    }
+
+    .mode-card.active::after {
+      content: '✓ ĐÃ CHỌN';
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: var(--ink);
+      color: var(--white);
+      font-size: 10px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+
+    .mode-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      border: 2.5px solid var(--ink);
+      display: grid;
+      place-items: center;
+      font-size: 20px;
+      background: var(--white);
+    }
+
+    .mode-title {
+      font-size: 16px;
+      font-weight: 900;
+      line-height: 1.25;
+    }
+
+    .mode-desc {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #3F3F46;
+      font-weight: 500;
+    }
+
+    .config-panel {
+      background: #FAFAFA;
+      border: 2.5px solid var(--ink);
+      border-radius: 18px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+
+    .config-panel h3 {
+      font-size: 15px;
+      font-weight: 900;
+      margin-bottom: 12px;
+    }
+
+    .info-box {
+      background: #FEF9C3;
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      font-weight: 600;
+    }
+
+    .field {
+      margin-bottom: 14px;
+    }
+
+    .field:last-child {
+      margin-bottom: 0;
+    }
+
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 800;
+      margin-bottom: 6px;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 10px;
+    }
+
+    input[type="text"] {
+      flex: 1;
+      width: 100%;
+      padding: 11px 14px;
+      font-size: 14px;
+      font-weight: 700;
+      border: 2.5px solid var(--ink);
+      border-radius: 12px;
+      background: var(--white);
+      color: var(--ink);
+      outline: none;
+    }
+
+    input[type="text"]:focus {
+      box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .hint {
+      font-size: 12px;
+      color: #52525B;
+      margin-top: 5px;
+      font-weight: 500;
+    }
+
+    .room-picker {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .room-btn {
+      padding: 14px;
+      border: 2.5px solid var(--ink);
+      border-radius: 14px;
+      background: var(--white);
+      cursor: pointer;
+      font-size: 15px;
+      font-weight: 900;
+      box-shadow: 3px 3px 0 var(--ink);
+      transition: transform 0.1s ease, background 0.1s ease;
+    }
+
+    .room-btn.active {
+      background: var(--pink);
+      transform: translate(-1px, -1px);
+      box-shadow: 4px 4px 0 var(--ink);
+    }
+
+    .btn-test {
+      padding: 0 16px;
+      border: 2.5px solid var(--ink);
+      border-radius: 12px;
+      background: var(--sky);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 3px 3px 0 var(--ink);
+      white-space: nowrap;
+    }
+
+    .btn-test:hover {
+      transform: translate(-1px, -1px);
+    }
+
+    .test-result {
+      margin-top: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      min-height: 18px;
+    }
+
+    .test-result.ok { color: #15803D; }
+    .test-result.err { color: #DC2626; }
+
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .shortcuts {
+      font-size: 12px;
+      color: #52525B;
+      font-weight: 600;
+      line-height: 1.5;
+    }
+
+    .kbd {
+      display: inline-block;
+      background: #F4F4F5;
+      border: 1.5px solid var(--ink);
+      border-radius: 6px;
+      padding: 1px 6px;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .actions {
+      display: flex;
+      gap: 10px;
+    }
+
+    .btn-primary {
+      padding: 13px 26px;
+      border: 3px solid var(--ink);
+      border-radius: 14px;
+      background: var(--yellow);
+      color: var(--ink);
+      font-size: 15px;
+      font-weight: 900;
+      cursor: pointer;
+      box-shadow: 4px 4px 0 var(--ink);
+      transition: transform 0.1s ease, box-shadow 0.1s ease;
+    }
+
+    .btn-primary:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 var(--ink);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      padding: 13px 18px;
+      border: 2.5px solid var(--ink);
+      border-radius: 14px;
+      background: var(--white);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .error-banner {
+      display: none;
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      border: 2.5px solid var(--ink);
+      border-radius: 12px;
+      background: #FFE4E6;
+      color: #9F1239;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="header">
+      <div class="brand">
+        <div class="logo-badge">📸</div>
+        <div>
+          <h1>Selfbooth Studio Desktop</h1>
+          <p>Chọn vai trò máy tính này · Lưu tự động cho các lần mở sau</p>
+        </div>
+      </div>
+      <div class="badge-ver" id="appVersion">v1.0.0</div>
+    </div>
+
+    <div class="error-banner" id="errorBanner"></div>
+
+    <div class="section-label">1. Chọn chế độ vận hành</div>
+    <div class="modes-grid">
+      <button type="button" class="mode-card active" data-mode="counter">
+        <div class="mode-icon">🖥️</div>
+        <div class="mode-title">Máy Quầy (Server + /staff)</div>
+        <div class="mode-desc">
+          Tự chạy Server nội bộ cổng 4000 (LAN 0.0.0.0) không cửa sổ CMD, mở giao diện Thu ngân /staff và hỗ trợ thu nhỏ xuống khay hệ thống.
+        </div>
+      </button>
+
+      <button type="button" class="mode-card" data-mode="admin">
+        <div class="mode-icon">👑</div>
+        <div class="mode-title">Chủ Studio (/admin)</div>
+        <div class="mode-desc">
+          Kết nối tới Máy Quầy (localhost, IP LAN hoặc link Cloudflare Tunnel HTTPS) để quản trị doanh thu, gói chụp, khung in và LUT.
+        </div>
+      </button>
+
+      <button type="button" class="mode-card" data-mode="kiosk">
+        <div class="mode-icon">📷</div>
+        <div class="mode-title">Máy Phòng Chụp (Kiosk)</div>
+        <div class="mode-desc">
+          Chạy toàn màn hình Kiosk cho Phòng 1 hoặc Phòng 2, tự cấp quyền Camera Canon EOS Webcam Utility không hỏi lại.
+        </div>
+      </button>
+    </div>
+
+    <!-- Counter Mode Panel -->
+    <div class="config-panel" id="panel-counter">
+      <h3>Cấu hình Máy Quầy (Server + /staff)</h3>
+      <div class="info-box">
+        • Phần mềm sẽ tự khởi chạy Backend cổng <strong>4000</strong> (lắng nghe toàn mạng LAN <code>0.0.0.0</code>) ngầm bên trong ứng dụng.<br/>
+        • Sau khi Server sẵn sàng, giao diện <strong>Quầy Thu Ngân (/staff)</strong> sẽ tự mở.<br/>
+        • Bấm nút <strong>X</strong> sẽ hỏi xác nhận để tránh lỡ tay ngắt kết nối Phòng 1 &amp; Phòng 2 (có thể thu nhỏ xuống khay hệ thống).
+      </div>
+    </div>
+
+    <!-- Admin Mode Panel -->
+    <div class="config-panel hidden" id="panel-admin">
+      <h3>Cấu hình Chủ Studio (/admin)</h3>
+      <div class="field">
+        <label for="adminServerUrl">Địa chỉ Máy Chủ (Server URL)</label>
+        <div class="input-row">
+          <input type="text" id="adminServerUrl" placeholder="http://localhost:4000 hoặc http://192.168.1.100:4000 hoặc https://studio.example.com" />
+          <button type="button" class="btn-test" id="btnTestAdmin">Kiểm tra kết nối</button>
+        </div>
+        <div class="hint">Mặc định <code>http://localhost:4000</code> nếu mở ngay trên Máy Quầy, hoặc nhập IP LAN / link Cloudflare Tunnel HTTPS khi ở xa.</div>
+        <div class="test-result" id="adminTestResult"></div>
+      </div>
+    </div>
+
+    <!-- Kiosk Mode Panel -->
+    <div class="config-panel hidden" id="panel-kiosk">
+      <h3>Cấu hình Máy Phòng Chụp (Kiosk Toàn Màn Hình)</h3>
+      <div class="field">
+        <label for="kioskServerUrl">IP Máy Quầy (Server LAN)</label>
+        <div class="input-row">
+          <input type="text" id="kioskServerUrl" placeholder="192.168.30.102:4000" />
+          <button type="button" class="btn-test" id="btnTestKiosk">Kiểm tra kết nối</button>
+        </div>
+        <div class="hint">Nhập IP LAN và cổng 4000 của Máy Quầy (ví dụ: <code>192.168.30.102:4000</code>).</div>
+        <div class="test-result" id="kioskTestResult"></div>
+      </div>
+      <div class="field">
+        <label>Chọn Phòng Chụp cho máy này</label>
+        <div class="room-picker">
+          <button type="button" class="room-btn active" data-room="room_1">📸 Phòng 1 (room_1)</button>
+          <button type="button" class="room-btn" data-room="room_2">📸 Phòng 2 (room_2)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="shortcuts">
+        Đổi chế độ bất kỳ lúc nào: <span class="kbd">Ctrl</span> + <span class="kbd">Shift</span> + <span class="kbd">Alt</span> + <span class="kbd">S</span><br/>
+        Thoát Kiosk bảo trì: <span class="kbd">Ctrl</span> + <span class="kbd">Shift</span> + <span class="kbd">Alt</span> + <span class="kbd">Q</span>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn-secondary" id="btnQuit">Thoát</button>
+        <button type="button" class="btn-primary" id="btnSaveLaunch">Lưu &amp; Khởi chạy →</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let selectedMode = 'counter';
+    let selectedRoom = 'room_1';
+
+    const modeCards = document.querySelectorAll('.mode-card');
+    const roomBtns = document.querySelectorAll('.room-btn');
+    const errorBanner = document.getElementById('errorBanner');
+    const adminServerInput = document.getElementById('adminServerUrl');
+    const kioskServerInput = document.getElementById('kioskServerUrl');
+    const adminTestResult = document.getElementById('adminTestResult');
+    const kioskTestResult = document.getElementById('kioskTestResult');
+    const btnSaveLaunch = document.getElementById('btnSaveLaunch');
+
+    function showError(msg) {
+      if (!msg) {
+        errorBanner.style.display = 'none';
+        errorBanner.textContent = '';
+        return;
+      }
+      errorBanner.textContent = msg;
+      errorBanner.style.display = 'block';
+    }
+
+    function setMode(mode) {
+      selectedMode = mode;
+      modeCards.forEach((card) => {
+        card.classList.toggle('active', card.dataset.mode === mode);
+      });
+      document.getElementById('panel-counter').classList.toggle('hidden', mode !== 'counter');
+      document.getElementById('panel-admin').classList.toggle('hidden', mode !== 'admin');
+      document.getElementById('panel-kiosk').classList.toggle('hidden', mode !== 'kiosk');
+      showError('');
+    }
+
+    function setRoom(roomId) {
+      selectedRoom = roomId === 'room_2' ? 'room_2' : 'room_1';
+      roomBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.room === selectedRoom);
+      });
+    }
+
+    modeCards.forEach((card) => {
+      card.addEventListener('click', () => setMode(card.dataset.mode));
+    });
+
+    roomBtns.forEach((btn) => {
+      btn.addEventListener('click', () => setRoom(btn.dataset.room));
+    });
+
+    async function runConnectionTest(inputEl, outputEl) {
+      const raw = inputEl.value.trim();
+      if (!raw) {
+        outputEl.className = 'test-result err';
+        outputEl.textContent = 'Vui lòng nhập địa chỉ Server trước khi kiểm tra.';
+        return;
+      }
+      outputEl.className = 'test-result';
+      outputEl.textContent = 'Đang kiểm tra kết nối /api/health...';
+      const res = await window.selfboothDesktop.testServerConnection(raw);
+      if (res.ok) {
+        outputEl.className = 'test-result ok';
+        outputEl.textContent = `✓ Kết nối thành công (${res.url})`;
+      } else {
+        outputEl.className = 'test-result err';
+        outputEl.textContent = `✕ Không thể kết nối: ${res.error}`;
+      }
+    }
+
+    document.getElementById('btnTestAdmin').addEventListener('click', () => {
+      runConnectionTest(adminServerInput, adminTestResult);
+    });
+
+    document.getElementById('btnTestKiosk').addEventListener('click', () => {
+      runConnectionTest(kioskServerInput, kioskTestResult);
+    });
+
+    document.getElementById('btnQuit').addEventListener('click', () => {
+      window.selfboothDesktop.quitApp();
+    });
+
+    btnSaveLaunch.addEventListener('click', async () => {
+      showError('');
+      let serverUrl = 'http://localhost:4000';
+      if (selectedMode === 'admin') {
+        serverUrl = adminServerInput.value.trim() || 'http://localhost:4000';
+      } else if (selectedMode === 'kiosk') {
+        serverUrl = kioskServerInput.value.trim();
+        if (!serverUrl) {
+          showError('Vui lòng nhập IP Máy Quầy (ví dụ: 192.168.30.102:4000) trước khi khởi chạy Kiosk.');
+          kioskServerInput.focus();
+          return;
+        }
+      }
+
+      btnSaveLaunch.disabled = true;
+      btnSaveLaunch.textContent = 'Đang khởi chạy...';
+      try {
+        const res = await window.selfboothDesktop.saveConfigAndLaunch({
+          mode: selectedMode,
+          serverUrl,
+          roomId: selectedRoom,
+        });
+        if (!res || !res.ok) {
+          showError(res?.error || 'Không thể khởi chạy chế độ đã chọn.');
+          btnSaveLaunch.disabled = false;
+          btnSaveLaunch.textContent = 'Lưu & Khởi chạy →';
+        }
+      } catch (err) {
+        showError(String(err));
+        btnSaveLaunch.disabled = false;
+        btnSaveLaunch.textContent = 'Lưu & Khởi chạy →';
+      }
+    });
+
+    (async () => {
+      try {
+        const info = await window.selfboothDesktop.getAppInfo();
+        if (info?.version) {
+          document.getElementById('appVersion').textContent = `v${info.version}`;
+        }
+        const cfg = await window.selfboothDesktop.getConfig();
+        if (cfg) {
+          if (cfg.mode) setMode(cfg.mode);
+          if (cfg.roomId) setRoom(cfg.roomId);
+          adminServerInput.value = cfg.adminServerUrl || cfg.serverUrl || 'http://localhost:4000';
+          kioskServerInput.value = cfg.kioskServerUrl || (cfg.mode === 'kiosk' ? cfg.serverUrl : '') || '';
+        } else {
+          adminServerInput.value = 'http://localhost:4000';
+        }
+      } catch {
+        adminServerInput.value = 'http://localhost:4000';
+      }
+    })();
+  </script>
+</body>
+</html>

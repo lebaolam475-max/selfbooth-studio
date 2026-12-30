@@ -6,6 +6,9 @@ dist/
 build/
 .next/
 dist-room-client/
+release/
+apps/desktop/stage-backend/
+Selfbooth Studio/
 *.tsbuildinfo
 
 # Environment & machine-specific secrets (keep example templates)

@@ -21,6 +21,13 @@
     "test:backend": "npm test --workspace=@selfbooth/backend",
     "seed": "npm run seed --workspace=@selfbooth/backend",
     "reset:orders": "npm run reset:orders --workspace=@selfbooth/backend",
-    "package:room-client": "node scripts/package-room-client.mjs"
+    "package:room-client": "node scripts/package-room-client.mjs",
+    "desktop:dev": "electron apps/desktop",
+    "desktop:stage": "node apps/desktop/scripts/prepare-desktop-bundle.mjs",
+    "desktop:build": "npm run build && npm run desktop:stage && electron-builder --config apps/desktop/electron-builder.yml --win"
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
   }
 }
